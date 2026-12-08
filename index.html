@@ -3,44 +3,60 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#141414">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Throw">
 <title>Throw</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23141414'/%3E%3Cpath d='M18 36l14-14 14 14' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css?v=6">
+<link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
 
 <!-- ─────────── The screen: the device that catches what you throw ─────────── -->
 <main class="view screen" id="vScreen" hidden>
+  <header class="s-bar">
+    <span class="brand"><img class="appicon" src="icons/icon.svg" alt="" width="30" height="30">Throw</span>
+    <span class="status wait" id="sStatus"><i class="dot"></i><span id="sStatusText">Starting…</span></span>
+  </header>
+
   <div class="stage">
     <div class="device" id="device" data-state="pair">
-      <svg class="lights" id="lights" aria-hidden="true"><rect class="glow"/><rect class="dash"/></svg>
       <div class="glass">
 
         <section class="pane pair">
           <div class="qr" id="qr" role="img" aria-label="QR code that connects your phone"></div>
           <div class="pair-copy">
-            <h1>Scan to connect your phone.</h1>
-            <p>Point your camera at the code. Whatever you throw lands on this screen, straight from your phone and never uploaded.</p>
-            <p class="code-line">No camera? Open <b id="pairHost"></b> on the other device and enter <b class="code" id="pairCode">····-····</b></p>
+            <h1>Scan to Connect</h1>
+            <p>Point your phone’s camera at the code. Whatever you throw lands here, sent straight from your phone and never uploaded.</p>
+            <div class="code-line">
+              <span>No camera? Open <b id="pairHost"></b> on your phone and enter</span>
+              <div class="code" id="pairCode"></div>
+            </div>
           </div>
         </section>
 
         <section class="pane ready">
-          <h1>Ready when you are.</h1>
-          <p>Pick something on your phone, then swipe up or flick it this way.</p>
+          <div class="ready-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="19" y="24" width="26" height="36" rx="7"/><path d="M32 17V4M25.5 9.5 32 3l6.5 6.5"/><path d="M29 53h6" stroke-width="3"/></svg>
+          </div>
+          <h1>Ready to Receive</h1>
+          <p>Choose something on your phone, then swipe up or flick it this way.</p>
         </section>
 
         <section class="pane viewer">
           <div class="backdrop" id="backdrop"></div>
           <div class="vtop">
-            <div class="vday"><b>Today</b><span id="vName"></span></div>
+            <div class="vday"><b id="vName"></b><span id="vCount"></span></div>
             <div class="vmeta">
-              <span id="vCount"></span>
-              <button class="chip" id="saveOne" type="button">Save</button>
-              <button class="chip" id="saveAll" type="button">Save all</button>
+              <button class="btn glass" id="saveAll" type="button">Save All</button>
+              <button class="btn filled" id="saveOne" type="button">Save</button>
             </div>
           </div>
           <div class="vmain" id="vMain"></div>
@@ -50,11 +66,11 @@
       </div>
     </div>
   </div>
+
   <footer class="caption">
-    <span class="status wait" id="sStatus"><i class="dot"></i><span id="sStatusText">Starting…</span></span>
-    <button class="pill ghost" id="showCode" type="button" hidden>Show QR code</button>
-    <button class="pill ghost" id="showSaved" type="button" hidden>Show saved again</button>
-    <a class="textbtn" href="?send">Send from this device</a>
+    <button class="btn gray" id="showCode" type="button" hidden>Show QR Code</button>
+    <button class="btn gray" id="showSaved" type="button" hidden>Show Saved Again</button>
+    <a class="btn plain" href="?send">Send from This Device</a>
   </footer>
 </main>
 
@@ -66,16 +82,32 @@
   </header>
 
   <div class="t-help" id="tHelp" hidden>
-    <p>Can’t find your screen. Open <b id="helpHost"></b> on your laptop and this page will connect on its own. If it doesn’t, scan the laptop’s code again.</p>
-    <a class="textbtn" href="?join">Enter a code instead</a>
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M10.3 4.2 2.6 17.6A2 2 0 0 0 4.3 20.6h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" fill="currentColor"/><path d="M12 9.2v4.6" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="16.9" r="1.1" fill="#fff"/></svg>
+    <div>
+      <b>Can’t Find Your Screen</b>
+      <p>Open <span id="helpHost"></span> on your computer and this page connects on its own. If it doesn’t, scan the code there again.</p>
+      <a class="link" href="?join">Enter a Code Instead</a>
+    </div>
   </div>
 
   <section class="t-empty" id="tEmpty">
-    <h1 id="tTitle">Throw something.</h1>
-    <p id="tCopy">Pick one or more. They go straight to the laptop and are never uploaded.</p>
-    <button class="pill primary" id="pickPhotos" type="button">Choose photos</button>
-    <button class="textbtn" id="pickFiles" type="button">or any other file</button>
-    <a class="textbtn t-switch" id="toScreen" href="?screen" hidden>Looking for the QR code? Show it on this device</a>
+    <div class="t-lead">
+      <div class="hero" aria-hidden="true">
+        <i class="ph a"></i><i class="ph c"></i><i class="ph b"></i>
+        <span class="hero-up"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19.5V5M5.5 11.3 12 4.8l6.5 6.5"/></svg></span>
+      </div>
+      <h1 id="tTitle">Ready to Throw</h1>
+      <p id="tCopy">Photos, videos and files go straight to your computer. Nothing is uploaded.</p>
+    </div>
+    <div class="t-cta">
+      <button class="btn filled large" id="pickPhotos" type="button">Choose Photos</button>
+      <button class="btn tinted large" id="pickFiles" type="button">Browse Files</button>
+      <button class="btn plain js-install" type="button" hidden>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M12 8v8M8 12h8"/></svg>
+        Add to Home Screen
+      </button>
+      <a class="link t-switch" id="toScreen" href="?screen" hidden>Looking for the QR code? Show it here</a>
+    </div>
   </section>
 
   <section class="t-deck" id="tDeck" hidden>
@@ -83,16 +115,15 @@
     <div class="hint">
       <svg width="30" height="14" viewBox="0 0 30 14" aria-hidden="true"><path d="M3 12 15 3l12 9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span id="hintText">Swipe up to throw</span>
-      <button class="textbtn" id="enableFlick" type="button" hidden>Turn on flick to throw</button>
+      <button class="link" id="enableFlick" type="button" hidden>Turn On Flick to Throw</button>
     </div>
     <div class="t-actions">
-      <button class="pill ghost" id="addMore" type="button">Add more</button>
-      <button class="pill ghost" id="dropTop" type="button" hidden>Remove</button>
-      <button class="pill ghost" id="throwAll" type="button" hidden>Throw all</button>
+      <button class="btn gray" id="addMore" type="button">Add More</button>
+      <button class="btn gray danger" id="dropTop" type="button" hidden>Remove</button>
+      <button class="btn filled" id="throwAll" type="button" hidden>Throw All</button>
     </div>
   </section>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="inPhotos" accept="image/*,video/*" multiple hidden>
   <input type="file" id="inFiles" multiple hidden>
 </main>
@@ -101,19 +132,28 @@
 <main class="view join" id="vJoin" hidden>
   <header class="t-top"><span class="brand">Throw</span></header>
   <section class="j-body">
-    <h1>Find your screen.</h1>
-    <p>Open this site on your laptop and scan the code it shows with your camera. Or type that code here.</p>
+    <div class="j-art" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="13" height="13" rx="3.5"/><rect x="29" y="6" width="13" height="13" rx="3.5"/><rect x="6" y="29" width="13" height="13" rx="3.5"/><path d="M29 29h5v5M42 29v0M29 42v0M42 36v6h-6"/></svg>
+    </div>
+    <h1>Find Your Screen</h1>
+    <p>Open this site on your computer and scan the code it shows with your camera. Or type that code here.</p>
     <form id="joinForm" novalidate>
       <input id="joinCode" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" placeholder="XXXX-XXXX" aria-label="Screen code">
       <p class="j-error" id="joinError" hidden>That code doesn’t look right. It’s eight letters and numbers.</p>
-      <button class="pill primary" type="submit">Connect</button>
+      <button class="btn filled large" type="submit">Connect</button>
     </form>
-    <a class="textbtn" href="?screen">Show a QR code on this device instead</a>
+    <button class="btn plain js-install" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M12 8v8M8 12h8"/></svg>
+      Add to Home Screen
+    </button>
+    <a class="link" href="?screen">Show a QR Code on This Device</a>
   </section>
 </main>
 
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

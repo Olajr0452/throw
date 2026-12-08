@@ -15,7 +15,7 @@
   };
 
   const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
-  const BUILD = 6;
+  const BUILD = 7;
 
   // ── a running log, opened by tapping the name (or the status line) five times ──
   const born = performance.now();
@@ -39,7 +39,7 @@
       diagEl.hidden = true;
       const bar = el('div', 'diag-bar');
       const title = el('b');
-      title.textContent = 'What happened';
+      title.textContent = 'What Happened';
       const copy = el('button');
       copy.type = 'button';
       copy.textContent = 'Copy';
@@ -72,6 +72,48 @@
   addEventListener('error', (ev) => log('page error:', ev.message || ''));
   addEventListener('unhandledrejection', (ev) => log('page error:', errText(ev.reason), (ev.reason && ev.reason.message) || ''));
   log('Throw ' + BUILD + ' ·', navigator.userAgent);
+
+  // The banner that drops in from the top of whichever page is showing.
+  function toast(text, ms = 2600) {
+    const t = $('toast');
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+  }
+
+  // ── installing to the home screen ──
+  // The site keeps a copy of itself on the device, so it opens like an app.
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch((err) => log('no offline copy:', errText(err)));
+  }
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installButtons = [...document.querySelectorAll('.js-install')];
+  let installEvent = null;
+  const offerInstall = (on) => { for (const b of installButtons) b.hidden = !on; };
+  addEventListener('beforeinstallprompt', (ev) => {
+    ev.preventDefault();
+    installEvent = ev;
+    if (handheld && !standalone) offerInstall(true);
+  });
+  addEventListener('appinstalled', () => { installEvent = null; offerInstall(false); log('added to the home screen'); });
+  // Apple's browsers have no install prompt to call, so the button gives the two taps instead.
+  if (handheld && !standalone && appleTouch) offerInstall(true);
+  for (const b of installButtons) {
+    b.addEventListener('click', async () => {
+      if (!installEvent) {
+        toast(appleTouch ? 'Tap the Share button, then “Add to Home Screen”.' : 'Open the browser menu, then “Add to Home screen”.', 6000);
+        return;
+      }
+      const ev = installEvent;
+      installEvent = null;
+      ev.prompt();
+      const choice = await ev.userChoice.catch(() => null);
+      log('install prompt:', choice ? choice.outcome : 'closed');
+      if (choice && choice.outcome === 'accepted') offerInstall(false);
+    });
+  }
 
   // Both ends should run the same version, so a page that finds itself behind
   // reloads, once, when it has nothing to lose.
@@ -190,7 +232,7 @@
     svg.setAttribute('shape-rendering', 'crispEdges');
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('d', d);
-    p.setAttribute('fill', '#090b11');
+    p.setAttribute('fill', '#000');
     svg.append(p);
     return svg;
   }
@@ -198,7 +240,6 @@
   // ───────────────────────── the screen ─────────────────────────
   function startScreen() {
     const device = $('device');
-    const lights = $('lights');
     const strip = $('strip');
     const main = $('vMain');
     $('vScreen').hidden = false;
@@ -219,7 +260,15 @@
     const have = new Set(); // what has already arrived, by sender and id
 
     function renderPair() {
-      $('pairCode').textContent = prettyCode(code);
+      const tiles = $('pairCode');
+      tiles.textContent = '';
+      tiles.setAttribute('aria-label', 'Code ' + [...code].join(' '));
+      [...code].forEach((ch, i) => {
+        if (i === 4) tiles.append(el('span', 'gap'));
+        const t = el('i');
+        t.textContent = ch;
+        tiles.append(t);
+      });
       $('pairHost').textContent = siteName();
       const qr = $('qr');
       qr.textContent = '';
@@ -247,27 +296,9 @@
       }
       const btn = $('showCode');
       btn.hidden = natural === 'pair';
-      btn.textContent = showPair ? 'Hide QR code' : 'Show QR code';
+      btn.textContent = showPair ? 'Hide QR Code' : 'Show QR Code';
       $('showSaved').hidden = !put.length;
     }
-
-    // The ring of marching lights is drawn to the frame's real pixel size so
-    // the dashes tile exactly around the corners.
-    function drawLights() {
-      const w = device.offsetWidth + 14;
-      const h = device.offsetHeight + 14;
-      if (w < 40 || h < 40) return;
-      const rad = (parseFloat(getComputedStyle(device).borderTopLeftRadius) || 0) + 5;
-      const per = 2 * (w - 4 + h - 4 - 4 * rad) + 2 * Math.PI * rad;
-      const len = Math.max(24, Math.round(per / 24) * 24);
-      lights.setAttribute('viewBox', `0 0 ${w} ${h}`);
-      for (const r of lights.querySelectorAll('rect')) {
-        r.setAttribute('x', 2); r.setAttribute('y', 2);
-        r.setAttribute('width', w - 4); r.setAttribute('height', h - 4);
-        r.setAttribute('rx', rad); r.setAttribute('pathLength', len);
-      }
-    }
-    new ResizeObserver(drawLights).observe(device);
 
     // ── connection to the handshake server ──
     function open() {
@@ -787,14 +818,6 @@
       $('tStatusText').textContent = text;
     }
 
-    function toast(text, ms = 2600) {
-      const t = $('toast');
-      t.textContent = text;
-      t.classList.add('show');
-      clearTimeout(toast.timer);
-      toast.timer = setTimeout(() => t.classList.remove('show'), ms);
-    }
-
     // ── connection ──
     function boot() {
       log('starting up');
@@ -890,6 +913,7 @@
           target = m;
           screenV = +m.v || 0;
           log('the screen is', String(m.name || 'unnamed') + ', version', screenV || 'older');
+          if (connected && m.name) setStatus('on', 'Connected to ' + String(m.name).slice(0, 18));
           copy();
           // An older page on the other side misses fixes this one relies on.
           if (screenV < BUILD && !warnedOld) {
@@ -1258,9 +1282,9 @@
     }
 
     function copy() {
-      const dest = target.kind === 'phone' ? 'your phone' : target.kind === 'tablet' ? 'your tablet' : 'the laptop';
-      $('tCopy').textContent = `Pick one or more. They go straight to ${dest} and are never uploaded.`;
-      $('tTitle').textContent = sent ? 'Throw another one.' : 'Throw something.';
+      const dest = target.kind === 'phone' ? 'your phone' : target.kind === 'tablet' ? 'your tablet' : target.name === 'Mac' ? 'your Mac' : 'your computer';
+      $('tCopy').textContent = `Photos, videos and files go straight to ${dest}. Nothing is uploaded.`;
+      $('tTitle').textContent = sent ? 'Throw Another' : 'Ready to Throw';
     }
 
     function renderDeck() {
@@ -1421,11 +1445,11 @@
         : flickOn ? 'Swipe up, or flick your phone'
         : touch ? 'Swipe up to throw' : 'Drag up, or press Enter';
       $('enableFlick').hidden = stuck || !needsTap || flickOn;
-      $('addMore').textContent = !stuck ? 'Add more' : me.kind === 'computer' ? 'Pick it again' : 'Pick it from Files';
+      $('addMore').textContent = !stuck ? 'Add More' : me.kind === 'computer' ? 'Pick Again' : 'Pick from Files';
       $('dropTop').hidden = !stuck;
       const all = $('throwAll');
       all.hidden = stuck || queue.length < 2;
-      all.textContent = `Throw all ${queue.length}`;
+      all.textContent = `Throw All ${queue.length}`;
     }
 
     function onMotion(ev) {
