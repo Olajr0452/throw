@@ -15,7 +15,7 @@
   };
 
   const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
-  const BUILD = 9;
+  const BUILD = 10;
 
   // ── a running log, opened by tapping the name (or the status line) five times ──
   const born = performance.now();
@@ -165,18 +165,16 @@
       try { return await (await fetch(u)).arrayBuffer(); } finally { URL.revokeObjectURL(u); }
     }],
   ];
-  async function readWhole(file) {
+  async function readWhole(file, pauses = [0, 600, 1500, 3000, 5000]) {
     let first = null;
-    let round = 0;
-    for (const pause of [0, 600, 1500, 3000, 5000]) {
+    for (const pause of pauses) {
       if (pause) await sleep(pause);
-      round++;
       for (const [how, fn] of WAYS) {
         if (how === 'stream' && typeof file.stream !== 'function') continue;
         let err;
         try {
-          const buf = await within(Promise.resolve().then(() => fn(file)), (round === 1 ? 20000 : 8000) + file.size / 50000);
-          if (buf && (buf.byteLength || !file.size)) return { buf, how: round > 1 ? how + ', round ' + round : how };
+          const buf = await within(Promise.resolve().then(() => fn(file)), (pause ? 8000 : 20000) + file.size / 50000);
+          if (buf && (buf.byteLength || !file.size)) return { buf, how: pause ? how + ' after ' + pause + ' ms' : how };
           err = named('EmptyRead');
         } catch (e) {
           err = e;
@@ -187,6 +185,107 @@
       }
     }
     throw first || named('Unreadable');
+  }
+
+  // Reads a file a piece at a time, as far as it really goes: a phone may
+  // claim one size for a file and hand over another, and then refuses any
+  // read that runs past the true end.
+  async function readPieces(file) {
+    const STEP = 1 << 20;
+    const read = async (a, b) => new Uint8Array(await within(file.slice(a, b).arrayBuffer(), 15000));
+    const parts = [];
+    let off = 0;
+    while (off < file.size) {
+      const want = Math.min(STEP, file.size - off);
+      let got = null;
+      try { got = await read(off, off + want); } catch { got = null; }
+      if (got && got.byteLength === want) { parts.push(got); off += want; continue; }
+      if (got && got.byteLength) { parts.push(got); off += got.byteLength; break; }
+      // This piece won't come whole: find how far into it the file goes.
+      let lo = 0;
+      let hi = want;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        let ok = false;
+        try { ok = (await read(off, off + mid)).byteLength === mid; } catch { ok = false; }
+        if (ok) lo = mid; else hi = mid;
+      }
+      if (lo) { parts.push(await read(off, off + lo)); off += lo; }
+      break;
+    }
+    const out = new Uint8Array(off);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.byteLength; }
+    return out;
+  }
+
+  const u32 = (b, i) => b[i] * 16777216 + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+  // Video, HEIC and M4A files are a chain of boxes that each give their own
+  // length, so where the file really ends can be read from a few headers.
+  async function boxLength(file) {
+    let o = 0;
+    for (let i = 0; i < 4000 && o < file.size; i++) {
+      let h;
+      try { h = new Uint8Array(await within(file.slice(o, o + 16).arrayBuffer(), 8000)); } catch { return i ? o : 0; }
+      if (h.byteLength < 8) return i ? o : 0;
+      const type = String.fromCharCode(h[4], h[5], h[6], h[7]);
+      if (!/^[\x20-\x7e\xa9]{4}$/.test(type)) return i ? o : 0;
+      if (!i && type !== 'ftyp') return 0;
+      let size = u32(h, 0);
+      if (size === 1) size = h.byteLength >= 16 ? u32(h, 8) * 4294967296 + u32(h, 12) : 0;
+      else if (size === 0) return file.size;
+      if (size < 8) return 0;
+      o += size;
+    }
+    return o;
+  }
+  // Is this the whole of a file, for the kinds whose ending can be checked?
+  function complete(b) {
+    const n = b.byteLength;
+    if (n < 16) return false;
+    const at = (i, str) => i >= 0 && [...str].every((ch, k) => b[i + k] === ch.charCodeAt(0));
+    if (b[0] === 0xff && b[1] === 0xd8) {
+      let end = n;
+      while (end > 2 && b[end - 1] === 0) end--;
+      return (b[end - 2] === 0xff && b[end - 1] === 0xd9) || at(n - 4, 'SEFT'); // Samsung keeps extras after the picture
+    }
+    if (at(0, '\x89PNG')) return at(n - 8, 'IEND');
+    if (at(0, 'GIF8')) return b[n - 1] === 0x3b;
+    if (at(0, 'RIFF')) { const len = (b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24) >>> 0; return len + 8 === n || len + 9 === n; }
+    if (at(0, '%PDF')) return new TextDecoder().decode(b.subarray(Math.max(0, n - 48))).includes('%%EOF');
+    if (at(4, 'ftyp')) {
+      let o = 0;
+      while (o + 8 <= n) {
+        let size = u32(b, o);
+        if (size === 1) size = u32(b, o + 8) * 4294967296 + u32(b, o + 12);
+        else if (size === 0) return true;
+        if (size < 8) return false;
+        o += size;
+      }
+      return o === n;
+    }
+    return false;
+  }
+  // A photo the browser can still draw, redrawn at full size as a JPEG.
+  async function redraw(file) {
+    const u = URL.createObjectURL(file);
+    try {
+      const im = new Image();
+      await within(new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(named('Undrawable')); im.src = u; }), 15000);
+      const w = im.naturalWidth;
+      const h = im.naturalHeight;
+      if (!w || !h) throw named('Undrawable');
+      const s = Math.min(1, Math.sqrt(36e6 / (w * h)));
+      const cv = el('canvas');
+      cv.width = Math.round(w * s);
+      cv.height = Math.round(h * s);
+      cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+      const out = await new Promise((r) => cv.toBlob(r, 'image/jpeg', .93));
+      if (!out) throw named('Undrawable');
+      return await out.arrayBuffer();
+    } finally {
+      URL.revokeObjectURL(u);
+    }
   }
 
   // A worker made from a few lines of code, for jobs that should not hold up
@@ -245,12 +344,83 @@
     : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB'
     : (n / 1073741824).toFixed(2) + ' GB';
 
+  // ── file-type icons ──
+  // A page with a folded corner in the colour of its kind, a white sign for
+  // what it holds, and its extension along the bottom, in the manner of
+  // Apple's document icons.
+  const TYPES = [
+    // kind, extensions, types, colour (top, bottom)
+    ['image', /^(jpe?g|png|gif|webp|avif|heic|heif|bmp|tiff?|dng|raw|cr2|nef|arw)$/, /^image\//, '#3ad8c6', '#0a9fa4'],
+    ['video', /^(mp4|mov|m4v|webm|mkv|avi|3gp|wmv|flv|mts)$/, /^video\//, '#bd6dff', '#7637e8'],
+    ['audio', /^(mp3|m4a|aac|wav|flac|ogg|oga|opus|aiff?|amr|wma|mid|midi)$/, /^audio\//, '#ff7193', '#ef3963'],
+    ['pdf', /^pdf$/, /pdf/, '#ff6c61', '#e0322a'],
+    ['doc', /^(docx?|pages|rtf|odt)$/, /word|opendocument\.text|rtf/, '#60a2ff', '#2a69f0'],
+    ['sheet', /^(xlsx?|xlsm|csv|tsv|numbers|ods)$/, /sheet|excel|csv/, '#45d67e', '#16a34e'],
+    ['slides', /^(pptx?|key|odp)$/, /presentation|powerpoint/, '#ffb94f', '#ff8500'],
+    ['archive', /^(zip|rar|7z|tar|gz|tgz|bz2|xz)$/, /zip|compressed|x-tar|x-7z|x-rar/, '#c6b398', '#8f7b61'],
+    ['app', /^(apk|aab|xapk|ipa|dmg|pkg|exe|msi|deb|rpm)$/, /android\.package|msdownload|apple-diskimage/, '#7d89ff', '#4639d4'],
+    ['code', /^(js|mjs|ts|tsx|jsx|json|html?|css|scss|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|cs|php|sh|sql|xml|ya?ml|toml|dart|vue)$/, /javascript|json|xml|x-sh|x-python/, '#64738d', '#323f56'],
+    ['book', /^(epub|mobi|azw3?|fb2|ibooks)$/, /epub/, '#ecaa60', '#bf651b'],
+    ['font', /^(ttf|otf|woff2?)$/, /font/, '#4b4b50', '#1c1c1e'],
+    ['design', /^(psd|ai|fig|sketch|xd|svg|eps|indd|blend|obj|stl|fbx|glb|gltf)$/, /photoshop|illustrator|svg/, '#ff82da', '#d23aa4'],
+    ['contact', /^(vcf|vcard)$/, /vcard/, '#8798b0', '#53647c'],
+    ['calendar', /^ics$/, /calendar/, '#ff9070', '#ec5533'],
+    ['text', /^(txt|md|markdown|log|ini|cfg|srt|vtt|rtx)$/, /^text\//, '#ababb4', '#73737d'],
+  ];
+  const GENERIC = ['file', null, null, '#b4b4bc', '#83838d'];
+  const DOT = 'fill="#fff" stroke="none"';
+  const GLYPHS = { // each drawn in a 24-unit square, in white
+    image: `<rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="9.8" r="1.9" ${DOT}/><path d="M3.6 17.6 9 12.4l3.9 3.8 2.9-2.8 4.6 4.4"/>`,
+    video: `<rect x="2.5" y="5" width="19" height="14" rx="3.5"/><path d="M10.2 9.1v5.8l4.9-2.9z" fill="#fff"/>`,
+    audio: `<path d="M9 17.5V6.2l10.5-2.2v11.3"/><circle cx="6.4" cy="17.6" r="2.7" ${DOT}/><circle cx="16.9" cy="15.4" r="2.7" ${DOT}/>`,
+    pdf: `<path d="M6 5.5h12M6 9.5h12M6 13.5h7"/><path d="M5.5 19c1.6-2.6 2.8 1.7 4.6-.8s2.4 1.5 4.2-.6 2 1 4.2-.4"/>`,
+    doc: `<path d="M5 5.5h14M5 9.5h14M5 13.5h14M5 17.5h9"/>`,
+    sheet: `<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M3 14.8h18M9.6 4v16"/>`,
+    slides: `<rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 12.5V10M12 12.5V7.8M16 12.5v-1.6M12 16v3.6M8.8 20h6.4"/>`,
+    archive: `<path d="M12 2.6h2.4M9.6 5.2H12M12 7.8h2.4M9.6 10.4H12" stroke-width="2.2"/><rect x="8.6" y="13" width="6.8" height="8.4" rx="2.2"/><path d="M12 15.8v2.8"/>`,
+    app: `<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="M4.3 7.6 12 12l7.7-4.4M12 12v8.8"/>`,
+    code: `<path d="M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.4 5.5l-2.8 13"/>`,
+    book: `<path d="M3.5 5.5c3-1.2 6-1.1 8.5.8 2.5-1.9 5.5-2 8.5-.8v13c-3-1.2-6-1.1-8.5.8-2.5-1.9-5.5-2-8.5-.8z"/><path d="M12 6.3v13"/>`,
+    font: `<text x="12" y="17.4" text-anchor="middle" font-size="14.5" font-weight="700" ${DOT} font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif">Aa</text>`,
+    design: `<path d="M12 3 18.5 13 16 20.5H8L5.5 13z"/><path d="M12 3v7.4"/><circle cx="12" cy="12" r="1.7" ${DOT}/>`,
+    contact: `<circle cx="12" cy="8.8" r="3.6"/><path d="M5 20c.9-3.9 3.7-6 7-6s6.1 2.1 7 6"/>`,
+    calendar: `<rect x="3" y="5" width="18" height="15.5" rx="2.6"/><path d="M3 10h18M8 3v4M16 3v4"/>`,
+    text: `<path d="M5 6h14M5 10h14M5 14h14M5 18h7"/>`,
+    file: `<path d="M6 7.5h12M6 11.5h12M6 15.5h8"/>`,
+  };
+  function typeOf(name, mime) {
+    const ext = extOf(name).toLowerCase();
+    return TYPES.find((t) => t[1].test(ext)) || (mime && TYPES.find((t) => t[2].test(mime))) || GENERIC;
+  }
+  let iconN = 0;
+  const PAGE = 'M9 0h31l20 20v47a9 9 0 0 1-9 9H9a9 9 0 0 1-9-9V9a9 9 0 0 1 9-9z';
+  function typeIcon(name, mime, small) {
+    const [kind, , , top, bottom] = typeOf(name, mime);
+    const id = 'fi' + ++iconN;
+    const ext = extOf(name);
+    const label = small ? '' : `<text x="30" y="68.5" text-anchor="middle" font-size="${ext.length > 4 ? 7.6 : 9.4}" font-weight="700" letter-spacing=".5" fill="#fff" fill-opacity=".94" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif">${ext}</text>`;
+    const box = el('span', 'ficon');
+    box.dataset.kind = kind;
+    box.innerHTML = `<svg viewBox="0 0 60 76" aria-hidden="true">
+      <defs>
+        <linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/></linearGradient>
+        <linearGradient id="${id}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      </defs>
+      <path d="${PAGE}" fill="url(#${id})"/>
+      <path d="${PAGE}" fill="url(#${id}g)"/>
+      <path d="M40 0v12.5a7.5 7.5 0 0 0 7.5 7.5H60z" fill="#000" fill-opacity=".14" transform="translate(-1.2 1.6)"/>
+      <path d="M40 0v12.5a7.5 7.5 0 0 0 7.5 7.5H60z" fill="#fff" fill-opacity=".55"/>
+      <g transform="translate(15.4 ${small ? 23.6 : 22.4}) scale(1.22)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[kind]}</g>
+      ${label}
+    </svg>`;
+    return box;
+  }
+
   function fileCard(f) {
     const c = el('div', 'filecard');
-    const e = el('div', 'ext'); e.textContent = extOf(f.name);
     const b = el('b'); b.textContent = f.name;
     const s = el('span'); s.textContent = fmtSize(f.size);
-    c.append(e, b, s);
+    c.append(typeIcon(f.name, f.mime || f.type || ''), b, s);
     return c;
   }
 
@@ -1040,7 +1210,7 @@
         b.append(im);
       } else {
         const s = el('span', 'mini');
-        s.textContent = extOf(item.name);
+        s.append(typeIcon(item.name, item.mime, true));
         b.append(s);
       }
       if (!item.done) {
@@ -1702,7 +1872,7 @@
       const max = (c.peerConnection && c.peerConnection.sctp && c.peerConnection.sctp.maxMessageSize) || 16384;
       const CHUNK = max >= 65536 ? 65536 : 16000;
       const BLOCK = 1 << 20;
-      const src = e.data || e.file;
+      const src = e.data || e.src || e.file;
 
       let verdict = null;
       let settle;
@@ -1758,7 +1928,7 @@
       sending++;
       try {
         c.send(JSON.stringify({
-          t: 'meta', id: e.id, name: e.file.name, size: src.size, mime: e.file.type,
+          t: 'meta', id: e.id, name: e.name || e.file.name, size: src.size, mime: e.mime || e.file.type,
           w: e.w, h: e.h, thumbSize: e.thumb ? e.thumb.size : 0,
         }));
         if (e.thumb) {
@@ -1913,6 +2083,7 @@
       held -= e.mem;
       e.mem = 0;
       e.data = null;
+      e.src = null;
     }
 
     function drop(e) {
@@ -1926,43 +2097,101 @@
     // Still wanted: in the stack, or thrown and waiting to go.
     const live = (e) => queue.includes(e) || outbox.includes(e);
 
+    const fits = (n) => n <= MEM_EACH && held + n <= MEM_ALL;
+
+    // Will the phone at least start handing this over?
+    async function startsOK(blob) {
+      try {
+        if ((await within(blob.slice(0, 65536).arrayBuffer(), 20000)).byteLength > 0 || !blob.size) return true;
+      } catch (err) {
+        log('first piece refused:', errLine(err));
+      }
+      if (typeof blob.stream !== 'function') return false;
+      try {
+        const rd = blob.stream().getReader();
+        const first = await within(rd.read(), 20000);
+        rd.cancel().catch(() => { /* nothing to cancel */ });
+        return !!(first.value && first.value.byteLength);
+      } catch (err) {
+        log('first piece refused again:', errLine(err));
+        return false;
+      }
+    }
+
+    // When the phone won't hand a file over in the usual ways, three more:
+    // a video or HEIC photo states its own true length, which may not be the
+    // size the phone claimed; any file can be read a piece at a time as far
+    // as it really goes, kept only if it checks out complete; and a photo the
+    // browser can still draw is redrawn and sent as a JPEG.
+    async function rescue(e, first) {
+      const file = e.file;
+      log('trying other ways to open', file.name, '·', file.size, 'bytes · changed', new Date(file.lastModified || 0).toISOString());
+      if (/^(mp4|mov|m4v|3gp|heic|heif|avif|m4a)$/i.test(extOf(file.name)) || /mp4|quicktime|heic|heif|avif|3gpp/.test(file.type)) {
+        const len = await boxLength(file).catch(() => 0);
+        log('its own length:', len || 'unknown', '· the phone said', file.size);
+        if (len > 0 && len < file.size) {
+          const part = file.slice(0, len, file.type);
+          if (fits(len)) {
+            const r = await readWhole(part).catch(() => null);
+            if (r) return { buf: r.buf, how: 'its true length' };
+          } else if (await startsOK(part)) {
+            return { src: part, how: 'its true length' };
+          }
+        }
+      }
+      if (fits(file.size)) {
+        const got = await readPieces(file).catch(() => null);
+        log('read in pieces:', got ? got.byteLength : 0, 'of', file.size, 'bytes', got && got.byteLength ? (complete(got) ? '(complete)' : '(not complete)') : '');
+        if (got && got.byteLength && (got.byteLength === file.size || complete(got))) return { buf: got.buffer, how: 'in pieces' };
+      }
+      if (e.kind === 'image') {
+        const buf = await redraw(file).catch((err) => { log('redraw refused:', errLine(err)); return null; });
+        if (buf) {
+          e.name = file.name.replace(/\.[a-z0-9]{1,5}$/i, '') + '.jpg';
+          e.mime = 'image/jpeg';
+          return { buf, how: 'redrawn as JPEG' };
+        }
+      }
+      throw first;
+    }
+
     // Takes hold of a picked file: copies it into memory if it fits, and
     // makes its preview from that copy, so the phone is asked for it only once.
     async function take(e) {
       if (!live(e)) return;
       const file = e.file;
       const t0 = performance.now();
+      const keep = ({ buf, how }) => {
+        e.data = new Blob([buf], { type: e.mime || file.type });
+        e.mem = buf.byteLength;
+        held += e.mem;
+        log('opened', file.name, '·', fmtSize(e.mem), 'in', Math.round(performance.now() - t0) + ' ms (' + how + ')',
+          e.mem !== file.size ? '· the device had said ' + file.size + ' bytes' : '');
+      };
       try {
-        if (file.size <= MEM_EACH && held + file.size <= MEM_ALL) {
-          const { buf, how } = await readWhole(file);
-          e.data = new Blob([buf], { type: file.type });
-          e.mem = buf.byteLength;
-          held += e.mem;
-          log('opened', file.name, '·', fmtSize(e.mem), 'in', Math.round(performance.now() - t0) + ' ms (' + how + ')',
-            e.mem !== file.size ? '· the device had said ' + file.size + ' bytes' : '');
-        } else {
-          // Too big to hold. Check the device will at least start handing it over.
-          let ok = false;
+        if (fits(file.size)) {
+          // The usual ways once; then the other ways; then the usual ways again,
+          // patiently, for a photo still on its way down from the cloud.
+          let r;
           try {
-            ok = (await within(file.slice(0, 65536).arrayBuffer(), 20000)).byteLength > 0 || !file.size;
+            r = await readWhole(file, [0]);
           } catch (err) {
-            log('first piece refused:', errText(err));
+            r = (await rescue(e, err).catch(() => null)) || (await readWhole(file, [800, 2000, 4000]).catch(() => null));
+            if (!r) throw err;
           }
-          if (!ok && typeof file.stream === 'function') {
-            const rd = file.stream().getReader();
-            const first = await within(rd.read(), 20000);
-            rd.cancel().catch(() => { /* nothing to cancel */ });
-            ok = !!(first.value && first.value.byteLength);
-          }
-          if (!ok) throw named('Unreadable');
+          keep(r);
+        } else if (await startsOK(file)) {
           log(file.name, 'will be read as it is sent');
+        } else {
+          const r = await rescue(e, named('Unreadable'));
+          if (r.src) { e.src = r.src; log(file.name, 'will be read as it is sent (' + r.how + ')'); } else keep(r);
         }
       } catch (err) {
         e.err = errText(err);
         log('could not open', file.name + ':', errLine(err));
       }
       if (!e.err) {
-        if (e.kind !== 'file') e.url = URL.createObjectURL(e.data || file);
+        if (e.kind !== 'file') e.url = URL.createObjectURL(e.data || e.src || file);
         await prep(e);
         if (e.w && e.h) e.ar = clamp(e.w / e.h, .8, 1.78);
       }
@@ -1978,6 +2207,7 @@
     function reopen(e) {
       if (!queue.includes(e)) return;
       e.err = null;
+      e.name = e.mime = e.src = null;
       e.state = 'reading';
       fill(e);
       hint();
@@ -2024,7 +2254,7 @@
       c.classList.toggle('loading', e.state === 'reading');
       c.textContent = '';
       if (e.state === 'reading') return;
-      const info = { name: e.file.name, size: (e.data || e.file).size };
+      const info = { name: e.name || e.file.name, size: (e.data || e.src || e.file).size, mime: e.mime || e.file.type };
       const shape = (w, h) => { if (w && h && !e.w) { e.ar = clamp(w / h, .8, 1.78); shapeDeck(); } };
       const plain = (node) => {
         node.replaceWith(fileCard(info));
@@ -2054,16 +2284,13 @@
         node.onerror = () => { log('this browser cannot show', e.file.name, '- sending it as a file'); plain(node); };
         node.src = e.turl || e.url;
       } else {
-        node = el('video');
-        node.muted = true;
-        node.playsInline = true;
-        node.preload = 'metadata';
-        node.onloadedmetadata = () => shape(node.videoWidth, node.videoHeight);
-        node.onerror = () => plain(node);
-        node.src = e.url + '#t=0.1';
+        // A video this browser can't draw a frame of: its icon, and its length if known.
+        node = fileCard(info);
+        if (e.dur) node.querySelector('span').textContent = fmtSize(info.size) + ' · ' + clock(e.dur);
+        e.ar = 4 / 3;
       }
       c.append(node);
-      if (e.kind === 'video' && !e.err && (e.turl || e.dur)) {
+      if (e.kind === 'video' && !e.err && e.turl) {
         const tag = el('span', 'dur');
         tag.textContent = e.dur ? clock(e.dur) : 'Video';
         c.append(tag);

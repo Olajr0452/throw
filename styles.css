@@ -131,20 +131,15 @@ a { color: inherit; }
 @keyframes tick { to { stroke-dashoffset: 0; } }
 @keyframes landed { 35% { transform: scale(1.09); } }
 
-.ext {
-  width: 66px; height: 82px; border-radius: 11px 22px 11px 11px;
-  background: linear-gradient(#fff, #e6e6ec); color: #1c1c1e;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .12), 0 8px 20px rgba(0, 0, 0, .14);
-  display: grid; place-items: end center; padding-bottom: 12px;
-  font-weight: 700; font-size: 15px; letter-spacing: .02em;
-}
+.ficon { display: block; flex: none; width: 70px; aspect-ratio: 60 / 76; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .16)) drop-shadow(0 8px 18px rgba(0, 0, 0, .16)); }
+.ficon svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .filecard {
   display: grid; justify-items: center; gap: 4px; text-align: center;
   max-width: 72%; padding: 28px 36px; border-radius: 24px;
   background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
   box-shadow: inset 0 0 0 .5px var(--glass-edge), var(--shadow-s);
 }
-.filecard b { margin-top: 14px; font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.filecard b { margin-top: 16px; font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .filecard span { font-size: 13.5px; line-height: 18px; color: var(--label-2); }
 .filecard.failed span { color: var(--red); font-weight: 600; }
 
@@ -290,7 +285,8 @@ a { color: inherit; }
 }
 .thumb.on { height: 78%; margin: 0 7px; border-radius: 10px; box-shadow: 0 0 0 2px var(--raised), 0 0 0 4px var(--tint), 0 4px 14px rgba(0, 0, 0, .25); }
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.thumb .mini { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: var(--label); }
+.thumb .mini { position: absolute; inset: 0; display: grid; place-items: center; }
+.thumb .mini .ficon { width: 48%; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .2)); }
 .thumb .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--tint); }
 .thumb.vid::after { content: ""; position: absolute; left: 50%; top: 50%; margin: -6px 0 0 -4px; border-left: 10px solid #fff; border-block: 6px solid transparent; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .5)); }
 
@@ -394,6 +390,7 @@ a { color: inherit; }
 @keyframes back { from { transform: translateY(-62vh) scale(.88) rotate(-4deg); opacity: 0; } 30% { opacity: 1; } }
 .card img, .card video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .card .filecard { width: 100%; height: 100%; max-width: none; align-content: center; background: none; box-shadow: none; border-radius: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.card .filecard .ficon { width: 84px; }
 .card .filecard .again { margin-top: 12px; min-height: 38px; padding: 0 18px; }
 .card .dur {
   position: absolute; left: 14px; bottom: 14px; z-index: 1;
