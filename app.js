@@ -15,6 +15,114 @@
   };
 
   const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
+  const BUILD = 5;
+
+  // ── a running log, opened by tapping the name (or the status line) five times ──
+  const born = performance.now();
+  const logLines = [];
+  let diagEl = null;
+  const errText = (err) => (err && (err.name || err.type)) || 'Error';
+  function log(...parts) {
+    const at = ((performance.now() - born) / 1000).toFixed(1).padStart(6);
+    logLines.push(at + '  ' + parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' '));
+    if (logLines.length > 260) logLines.shift();
+    if (diagEl && !diagEl.hidden) paintDiag();
+  }
+  function paintDiag() {
+    const pre = diagEl.querySelector('pre');
+    pre.textContent = logLines.join('\n');
+    pre.scrollTop = pre.scrollHeight;
+  }
+  function toggleDiag() {
+    if (!diagEl) {
+      diagEl = el('div', 'diag');
+      diagEl.hidden = true;
+      const bar = el('div', 'diag-bar');
+      const title = el('b');
+      title.textContent = 'What happened';
+      const copy = el('button');
+      copy.type = 'button';
+      copy.textContent = 'Copy';
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(logLines.join('\n')); copy.textContent = 'Copied'; }
+        catch { copy.textContent = 'Couldn’t copy'; }
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1800);
+      });
+      const close = el('button');
+      close.type = 'button';
+      close.textContent = 'Close';
+      close.addEventListener('click', toggleDiag);
+      bar.append(title, copy, close);
+      diagEl.append(bar, el('pre'));
+      document.body.append(diagEl);
+    }
+    diagEl.hidden = !diagEl.hidden;
+    if (!diagEl.hidden) paintDiag();
+  }
+  function fiveTaps(node) {
+    let n = 0;
+    let last = 0;
+    node.addEventListener('click', () => {
+      const now = performance.now();
+      n = now - last < 600 ? n + 1 : 1;
+      last = now;
+      if (n >= 5) { n = 0; toggleDiag(); }
+    });
+  }
+  addEventListener('error', (ev) => log('page error:', ev.message || ''));
+  addEventListener('unhandledrejection', (ev) => log('page error:', errText(ev.reason), (ev.reason && ev.reason.message) || ''));
+  log('Throw ' + BUILD + ' ·', navigator.userAgent);
+
+  // Both ends should run the same version, so a page that finds itself behind
+  // reloads, once, when it has nothing to lose.
+  async function checkVersion(mayReload) {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+      const v = (await r.json()).v;
+      if (!(v > BUILD)) return;
+      log('a newer version is out:', v);
+      if (sessionStorage.getItem('throw.reloaded') === String(v) || !mayReload()) return;
+      sessionStorage.setItem('throw.reloaded', String(v));
+      location.reload();
+    } catch { /* offline, or storage is closed to us */ }
+  }
+
+  // Reads a picked file into memory. A phone will sometimes refuse one way of
+  // reading and allow another, so several are tried, more than once.
+  const named = (name, msg) => { const err = new Error(msg || name); err.name = name; return err; };
+  const within = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw named('TimedOut'); })]);
+  const WAYS = [
+    ['reader', (f) => new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(fr.error || named('ReadFailed'));
+      fr.onabort = () => rej(named('ReadAborted'));
+      fr.readAsArrayBuffer(f);
+    })],
+    ['buffer', (f) => f.arrayBuffer()],
+    ['response', (f) => new Response(f).arrayBuffer()],
+    ['fetch', async (f) => {
+      const u = URL.createObjectURL(f);
+      try { return await (await fetch(u)).arrayBuffer(); } finally { URL.revokeObjectURL(u); }
+    }],
+  ];
+  async function readWhole(file) {
+    let last = null;
+    for (const pause of [0, 500, 1500]) {
+      if (pause) await sleep(pause);
+      for (const [how, fn] of WAYS) {
+        try {
+          const buf = await within(Promise.resolve().then(() => fn(file)), 20000 + file.size / 50000);
+          if (buf && (buf.byteLength || !file.size)) return { buf, how };
+          last = named('EmptyRead');
+        } catch (err) {
+          last = err;
+        }
+        log('read', how, 'refused:', errText(last));
+      }
+    }
+    throw last || named('Unreadable');
+  }
   const PREFIX = 'thrw-';
   const ALPHA = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'; // no look-alikes (0/O, 1/I/L, U/V)
   const CODE_RE = /^[A-HJKMNP-TV-Z2-9]{8}$/;
@@ -94,6 +202,7 @@
     const strip = $('strip');
     const main = $('vMain');
     $('vScreen').hidden = false;
+    fiveTaps($('sStatus'));
 
     const me = deviceInfo();
     let code = cleanCode(store.get('throw.screenCode'));
@@ -106,6 +215,7 @@
     let lastKind = 'phone';
     const conns = new Map(); // connection → { name, kind, did, inc }
     const items = [];
+    const have = new Set(); // what has already arrived, by sender and id
 
     function renderPair() {
       $('pairCode').textContent = prettyCode(code);
@@ -161,6 +271,7 @@
     function open() {
       peer = new Peer(PREFIX + code.toLowerCase(), { debug: 0 });
       peer.on('open', () => {
+        log('ready as', prettyCode(code));
         sameIdTries = 0;
         store.set('throw.screenCode', code);
         renderPair();
@@ -168,10 +279,12 @@
       });
       peer.on('connection', onConn);
       peer.on('disconnected', () => {
+        log('handshake line dropped');
         update();
         setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 1500);
       });
       peer.on('error', (err) => {
+        log('handshake error:', err.type || errText(err));
         if (err.type === 'unavailable-id') {
           // Usually our own previous tab still letting go of the code after a
           // reload. Try the same code a few times before taking a new one.
@@ -191,9 +304,11 @@
         name: String(md.name || 'A device').slice(0, 40),
         kind: ['phone', 'tablet', 'computer'].includes(md.kind) ? md.kind : 'phone',
         did: md.did ? String(md.did).slice(0, 16) : null,
+        v: +md.v || 0,
         inc: null,
         seen: performance.now(),
         pings: false,
+        away: false,
       };
       conn.on('open', () => {
         // A phone that reconnects shows up as a fresh connection; drop its old one.
@@ -205,19 +320,22 @@
           }
         }
         conns.set(conn, st);
+        try { conn.dataChannel.binaryType = 'arraybuffer'; } catch { /* already is */ }
         showPair = false;
-        conn.send(JSON.stringify({ t: 'hello', name: me.name, kind: me.kind }));
+        conn.send(JSON.stringify({ t: 'hello', name: me.name, kind: me.kind, v: BUILD }));
+        log('connected:', st.name, 'v' + st.v);
         update();
       });
       conn.on('data', (d) => onData(conn, st, d));
-      const gone = () => {
+      const gone = (why) => {
         if (!conns.has(conn)) return;
+        log('gone:', st.name, '(' + why + ')');
         conns.delete(conn);
         if (st.inc) { failIncoming(st.inc); st.inc = null; }
         update();
       };
-      conn.on('close', gone);
-      conn.on('error', gone);
+      conn.on('close', () => gone('closed'));
+      conn.on('error', (err) => gone((err && err.type) || 'error'));
     }
 
     // ── receiving ──
@@ -226,8 +344,12 @@
       if (typeof d === 'string') {
         let m;
         try { m = JSON.parse(d); } catch { return; }
-        if (m.t === 'ping') { st.pings = true; return; }
-        if (m.t === 'meta') beginIncoming(st, m);
+        if (m.t === 'ping') {
+          st.pings = true;
+          st.away = !!m.h;
+          if (m.n) { try { conn.send(JSON.stringify({ t: 'pong', n: m.n })); } catch { /* closing */ } }
+        } else if (m.t === 'away') st.away = true;
+        else if (m.t === 'meta') beginIncoming(st, m);
         else if (m.t === 'end') endIncoming(conn, st, m);
         return;
       }
@@ -236,8 +358,9 @@
       const buf = d instanceof ArrayBuffer ? d : d && d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : null;
       if (!buf) return;
       if (inc.thumbLeft > 0) {
-        inc.thumbParts.push(buf);
         inc.thumbLeft -= buf.byteLength;
+        if (inc.dup) return;
+        inc.thumbParts.push(buf);
         if (inc.thumbLeft <= 0) {
           inc.item.thumbUrl = URL.createObjectURL(new Blob(inc.thumbParts, { type: 'image/jpeg' }));
           inc.thumbParts = null;
@@ -245,11 +368,11 @@
         }
         return;
       }
-      inc.parts.push(buf);
       inc.got += buf.byteLength;
+      if (inc.dup) return;
+      inc.parts.push(buf);
       const item = inc.item;
-      if (inc.got > item.size) { failIncoming(inc); st.inc = null; return; }
-      item.progress = item.size ? inc.got / item.size : 1;
+      item.progress = item.size ? Math.min(1, inc.got / item.size) : 1;
       const now = performance.now();
       if (now - item.painted > 80) { item.painted = now; paintProgress(item); }
     }
@@ -267,21 +390,35 @@
         progress: 0, painted: 0, thumbEl: null, barEl: null, progEl: null,
       };
       lastKind = st.kind;
-      st.inc = { item, thumbLeft: clamp(m.thumbSize | 0, 0, 4e6), thumbParts: [], parts: [], got: 0 };
+      const dup = have.has(st.did + '/' + item.sid);
+      st.inc = { item, dup, thumbLeft: clamp(m.thumbSize | 0, 0, 4e6), thumbParts: [], parts: [], got: 0 };
+      if (dup) { log('already have', name, '- ignoring the repeat'); return; }
       // Pictures wait for their preview so they can fly in looking like themselves.
       if (!st.inc.thumbLeft && item.kind !== 'image') arrive(item);
     }
 
     function endIncoming(conn, st, m) {
       const inc = st.inc;
-      if (!inc || inc.item.sid !== String(m.id)) return;
+      if (!inc || inc.item.sid !== String(m.id)) {
+        // Not something we are holding. Say so, or the sender waits for ever.
+        try { conn.send(JSON.stringify({ t: 'bad', id: m.id })); } catch { /* closing */ }
+        return;
+      }
       st.inc = null;
       const item = inc.item;
-      if (inc.got !== item.size) {
+      // The sender reports what it really sent: a phone's own idea of a
+      // file's size is not always what it hands over.
+      const want = Number.isFinite(m.size) ? m.size : item.size;
+      if (inc.got !== want) {
+        log('arrived incomplete:', item.name, inc.got, 'of', want);
         conn.send(JSON.stringify({ t: 'bad', id: m.id }));
         failIncoming(inc);
         return;
       }
+      if (inc.dup) { conn.send(JSON.stringify({ t: 'got', id: m.id })); return; }
+      have.add(st.did + '/' + item.sid);
+      item.size = inc.got;
+      log('received', item.name, fmtSize(item.size));
       item.blob = new Blob(inc.parts, { type: item.mime || 'application/octet-stream' });
       item.url = URL.createObjectURL(item.blob);
       item.done = true;
@@ -516,14 +653,28 @@
     addEventListener('online', update);
     addEventListener('offline', update);
 
-    // A sender pings every few seconds. One that has gone quiet (tab closed,
-    // phone locked) is dropped, so the page never claims a device that left.
+    // A sender pings every few seconds while its page is in view, and says so
+    // when it steps away (a phone's photo picker freezes the page behind it).
+    // One that just goes quiet is let go, so the page never claims a device
+    // that left. It is told first, so one that was only slow comes straight back.
+    let beat = performance.now();
     setInterval(() => {
       const now = performance.now();
+      const slept = now - beat > 9000; // this page was the one asleep
+      beat = now;
       for (const [c, st] of conns) {
-        if (st.pings && now - st.seen > 12000) { try { c.close(); } catch { /* already closed */ } }
+        if (slept) st.seen = now;
+        if (!st.pings) continue;
+        const limit = st.away ? 600000 : st.v >= 5 ? 20000 : 60000;
+        if (now - st.seen <= limit) continue;
+        log('letting go of', st.name, 'after', Math.round((now - st.seen) / 1000) + ' s of silence');
+        st.seen = now;
+        try { c.send(JSON.stringify({ t: 'bye' })); } catch { /* already closed */ }
+        setTimeout(() => { try { c.close(); } catch { /* already closed */ } }, 300);
       }
     }, 3000);
+    checkVersion(() => !items.length && !conns.size);
+    setInterval(() => checkVersion(() => !items.length && !conns.size), 600000);
     addEventListener('pagehide', () => { try { if (peer) peer.destroy(); } catch { /* already gone */ } });
     addEventListener('pageshow', (ev) => { if (ev.persisted) { conns.clear(); update(); open(); } });
 
@@ -540,48 +691,77 @@
     // On a computer this page is easy to land on by mistake (it's the phone's
     // side of things), so offer the way back to the QR code.
     $('toScreen').hidden = handheld;
+    fiveTaps(document.querySelector('#vThrow .brand'));
 
     const me = deviceInfo();
+    const mine = me.kind === 'phone' ? 'Your phone' : me.kind === 'tablet' ? 'Your tablet' : 'This computer';
     let did = cleanCode(store.get('throw.did'));
     if (did.length !== 8) { did = newCode(); store.set('throw.did', did); }
+
+    // Files up to MEM_EACH are copied into memory the moment they are picked,
+    // while the phone is still willing to hand them over. Bigger ones are
+    // read as they are sent.
+    const MEM_EACH = 64 << 20;
+    const MEM_ALL = 256 << 20;
 
     let peer = null;
     let conn = null;
     let connected = false;
+    let everConnected = false;
     let retryTimer = 0;
+    let misses = 0;        // connection attempts in a row that nobody answered
     let target = { kind: 'computer' };
+    let screenV = 0;       // the screen's version; older ones don't answer pings
+    let pingN = 0;
+    let lastPong = 0;
+    let sending = 0;
+    let picking = false;
+    let warnedOld = false;
     let sent = 0;
     let uid = 0;
+    let held = 0;          // bytes of picked files being kept in memory
+    let reads = Promise.resolve();
     let lastInput = $('inPhotos');
     const queue = [];
     const acks = new Map();
+    const pongs = new Map();
 
     function setStatus(cls, text) {
       $('tStatus').className = 'status ' + cls;
       $('tStatusText').textContent = text;
     }
 
-    function toast(text) {
+    function toast(text, ms = 2600) {
       const t = $('toast');
       t.textContent = text;
       t.classList.add('show');
       clearTimeout(toast.timer);
-      toast.timer = setTimeout(() => t.classList.remove('show'), 2600);
+      toast.timer = setTimeout(() => t.classList.remove('show'), ms);
     }
 
     // ── connection ──
     function boot() {
-      peer = new Peer({ debug: 0 });
-      peer.on('open', () => { if (!connected) connect(); });
-      peer.on('disconnected', () => {
-        setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 1500);
+      log('starting up');
+      const p = peer = new Peer({ debug: 0 });
+      p.on('open', () => {
+        if (peer !== p) return;
+        log('handshake line open');
+        if (!connected) connect();
       });
-      peer.on('error', (err) => {
+      p.on('disconnected', () => {
+        if (peer !== p) return;
+        log('handshake line dropped');
+        setTimeout(() => { if (peer === p && !p.destroyed && p.disconnected) p.reconnect(); }, 1500);
+      });
+      p.on('error', (err) => {
+        if (peer !== p) return;
+        log('handshake error:', err.type || errText(err));
         if (err.type === 'peer-unavailable') {
+          misses = 0;
           setStatus('off', 'Screen not found');
           $('tHelp').hidden = false;
           retry(3000);
-        } else if (peer.destroyed) {
+        } else if (p.destroyed) {
           setStatus('wait', 'Connecting…');
           clearTimeout(retryTimer);
           retryTimer = setTimeout(boot, 2500);
@@ -596,6 +776,18 @@
       retryTimer = setTimeout(connect, ms);
     }
 
+    function say(m) {
+      try {
+        if (conn && conn.open) { conn.send(JSON.stringify(m)); return true; }
+      } catch { /* closing */ }
+      return false;
+    }
+
+    function failWaiting(why) {
+      for (const f of [...acks.values()]) f(why);
+      for (const f of [...pongs.values()]) f(false);
+    }
+
     function connect() {
       clearTimeout(retryTimer);
       if (connected) return;
@@ -603,44 +795,139 @@
       if (peer.disconnected) { peer.reconnect(); retry(2000); return; }
       if (!peer.open) { retry(1500); return; }
       if (conn) { const old = conn; conn = null; try { old.close(); } catch { /* never opened */ } }
-      if ($('tHelp').hidden) setStatus('wait', 'Connecting…');
+      if ($('tHelp').hidden) setStatus('wait', everConnected ? 'Reconnecting…' : 'Connecting…');
 
       const c = conn = peer.connect(PREFIX + code.toLowerCase(), {
         reliable: true,
         serialization: 'raw',
-        metadata: { name: me.name, kind: me.kind, did },
+        metadata: { name: me.name, kind: me.kind, did, v: BUILD },
       });
-      const giveUp = setTimeout(() => { if (conn === c && !c.open) retry(0); }, 12000);
+      const giveUp = setTimeout(() => {
+        if (conn !== c || c.open) return;
+        log('no answer from the screen');
+        if (++misses < 2) { retry(0); return; }
+        // Twice running: our line to the handshake server has probably gone
+        // stale without saying so. Start again from nothing.
+        misses = 0;
+        conn = null;
+        try { c.close(); } catch { /* never opened */ }
+        try { peer.destroy(); } catch { /* already gone */ }
+        boot();
+      }, 10000);
       c.on('open', () => {
         clearTimeout(giveUp);
         if (conn !== c) { c.close(); return; }
+        misses = 0;
         connected = true;
+        everConnected = true;
+        lastPong = performance.now();
+        log('connected to the screen');
         setStatus('on', 'Connected');
         $('tHelp').hidden = true;
+        if (document.hidden) say({ t: 'away' });
       });
       c.on('data', (d) => {
         if (typeof d !== 'string') return;
         let m;
         try { m = JSON.parse(d); } catch { return; }
-        if (m.t === 'hello') { target = m; copy(); }
-        else if (m.t === 'got' || m.t === 'bad') { const f = acks.get(m.id); if (f) f(m.t === 'got'); }
+        if (m.t === 'hello') {
+          target = m;
+          screenV = +m.v || 0;
+          log('the screen is', String(m.name || 'unnamed') + ', version', screenV || 'older');
+          copy();
+          // An older page on the other side misses fixes this one relies on.
+          if (screenV < BUILD && !warnedOld) {
+            warnedOld = true;
+            toast('The page on your other device is out of date. Reload it there.', 6000);
+          }
+        } else if (m.t === 'pong') {
+          lastPong = performance.now();
+          const f = pongs.get(m.n);
+          if (f) f(true);
+        } else if (m.t === 'got' || m.t === 'bad') {
+          const f = acks.get(m.id);
+          if (f) f(m.t === 'got' ? 'ok' : 'bad');
+        } else if (m.t === 'bye') {
+          log('the screen let go of this device');
+          if (conn === c) relink();
+        }
       });
-      const down = () => {
+      c.on('iceStateChanged', (s) => log('link:', s));
+      const down = (why) => {
         clearTimeout(giveUp);
         if (conn !== c) return;
+        log('connection down (' + why + ')');
         conn = null;
         connected = false;
-        for (const f of acks.values()) f(false);
+        failWaiting('lost');
         setStatus('wait', 'Reconnecting…');
         retry(1200);
       };
-      c.on('close', down);
-      c.on('error', down);
+      c.on('close', () => down('closed'));
+      c.on('error', (err) => down((err && err.type) || 'error'));
     }
 
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && !connected) connect(); });
+    // Lets go of the current connection and makes a new one straight away.
+    function relink() {
+      const old = conn;
+      conn = null;
+      connected = false;
+      failWaiting('lost');
+      if (old) { try { old.close(); } catch { /* already closed */ } }
+      setStatus('wait', 'Reconnecting…');
+      connect();
+    }
+
+    // Is the screen really still there? A connection can die without either
+    // end being told (a phone freezes the page while its photo picker is
+    // open), so ask, and wait briefly for the answer.
+    function probe(ms = 2500) {
+      const c = conn;
+      if (!connected || !c || !c.open) return Promise.resolve(false);
+      if (screenV < 5) return Promise.resolve(!c.dataChannel || c.dataChannel.readyState === 'open');
+      const n = ++pingN;
+      return new Promise((res) => {
+        const done = (ok) => { clearTimeout(timer); pongs.delete(n); res(ok); };
+        const timer = setTimeout(() => done(false), ms);
+        pongs.set(n, done);
+        if (!say({ t: 'ping', n, h: document.hidden ? 1 : 0 })) done(false);
+      });
+    }
+
+    // Makes sure there is a live connection, replacing one that has gone quiet.
+    async function link(wait = 10000) {
+      if (await probe()) return true;
+      log('the screen is not answering; reconnecting');
+      const t0 = performance.now();
+      if (connected) relink(); else if (!conn) connect();
+      while (performance.now() - t0 < wait) {
+        await sleep(250);
+        if (connected && (await probe(2000))) return true;
+      }
+      return false;
+    }
+
+    document.addEventListener('visibilitychange', async () => {
+      if (document.hidden) { say({ t: 'away' }); return; }
+      log('page back in view');
+      lastPong = performance.now();
+      setTimeout(() => { picking = false; }, 4000);
+      if (!connected) { connect(); return; }
+      if (sending || (await probe(3000))) return;
+      if (!document.hidden && connected && !sending) {
+        log('the connection went stale while away');
+        relink();
+      }
+    });
     setInterval(() => {
-      if (connected && conn && conn.open) { try { conn.send('{"t":"ping"}'); } catch { /* closing */ } }
+      if (!connected) return;
+      say({ t: 'ping', n: ++pingN, h: document.hidden ? 1 : 0 });
+      // An up-to-date screen answers every ping, so silence means the
+      // connection has died quietly.
+      if (screenV >= 5 && !document.hidden && !sending && performance.now() - lastPong > 13000) {
+        log('the screen has not answered for 13 s');
+        relink();
+      }
     }, 4000);
     addEventListener('pagehide', () => {
       try { if (conn) conn.close(); } catch { /* already closed */ }
@@ -650,53 +937,110 @@
     addEventListener('online', () => { if (!connected) connect(); });
 
     // ── sending one file ──
-    function drained(dc) {
+    function drained(dc, stop) {
       return new Promise((res) => {
         const done = () => { dc.removeEventListener('bufferedamountlow', done); clearInterval(iv); res(); };
         dc.bufferedAmountLowThreshold = 1 << 20;
         dc.addEventListener('bufferedamountlow', done);
-        const iv = setInterval(() => { if (dc.readyState !== 'open' || dc.bufferedAmount <= 1 << 20) done(); }, 120);
+        const iv = setInterval(() => { if (stop() || dc.readyState !== 'open' || dc.bufferedAmount <= 1 << 20) done(); }, 120);
       });
     }
 
+    // Resolves to 'ok', or to why not: 'read' (this device would not hand the
+    // file over), 'lost' (the connection went), 'bad' (it arrived incomplete).
     async function sendEntry(e, onProgress) {
       const c = conn;
-      if (!c || !c.open) return false;
+      if (!c || !c.open) return 'lost';
       const dc = c.dataChannel;
       const max = (c.peerConnection && c.peerConnection.sctp && c.peerConnection.sctp.maxMessageSize) || 16384;
       const CHUNK = max >= 65536 ? 65536 : 16000;
       const BLOCK = 1 << 20;
-      const file = e.file;
-      const acked = new Promise((res) => acks.set(e.id, res));
+      const src = e.data || e.file;
+
+      let verdict = null;
+      let settle;
+      const settled = new Promise((res) => { settle = (v) => { if (!verdict) { verdict = v; res(v); } }; });
+      acks.set(e.id, settle);
+
       // Progress counts what has actually left this device, not what is queued.
       let queued = 0;
-      const tick = setInterval(() => onProgress(clamp((queued - dc.bufferedAmount) / (file.size || 1), 0, 1)), 200);
+      let reading = false;
+      let ended = false;
+      let out = -1;
+      let moved = performance.now();
+      const tick = setInterval(() => {
+        const now = performance.now();
+        const gone = queued - dc.bufferedAmount;
+        onProgress(clamp(gone / (src.size || 1), 0, 1));
+        if (document.hidden || gone !== out) { out = gone; moved = now; }
+        if (now - moved > (ended && !dc.bufferedAmount ? 15000 : 25000)) {
+          log(reading ? 'reading the file stalled' : ended ? 'no receipt from the screen' : 'sending stalled');
+          settle(reading ? 'read' : 'lost');
+        }
+      }, 250);
+
+      // A file too big to hold is read a piece at a time. If the phone
+      // refuses pieces, it is read straight through instead.
+      let off = 0;
+      let rd = null;
+      const next = async () => {
+        if (rd) {
+          const { done, value } = await rd.read();
+          return done ? null : value;
+        }
+        if (off >= src.size) return null;
+        try {
+          const b = new Uint8Array(await src.slice(off, off + BLOCK).arrayBuffer());
+          if (!b.byteLength) throw named('EmptyRead');
+          off += b.byteLength;
+          return b;
+        } catch (err) {
+          if (off || typeof src.stream !== 'function') throw err;
+          log('reading in pieces refused:', errText(err), '- reading straight through');
+          rd = src.stream().getReader();
+          return next();
+        }
+      };
+
+      sending++;
       try {
         c.send(JSON.stringify({
-          t: 'meta', id: e.id, name: file.name, size: file.size, mime: file.type,
+          t: 'meta', id: e.id, name: e.file.name, size: src.size, mime: e.file.type,
           w: e.w, h: e.h, thumbSize: e.thumb ? e.thumb.size : 0,
         }));
         if (e.thumb) {
           const tb = await e.thumb.arrayBuffer();
           for (let o = 0; o < tb.byteLength; o += CHUNK) c.send(tb.slice(o, o + CHUNK));
         }
-        for (let off = 0; off < file.size; off += BLOCK) {
-          const block = await file.slice(off, off + BLOCK).arrayBuffer();
-          for (let o = 0; o < block.byteLength; o += CHUNK) {
-            if (conn !== c || !c.open) return false;
-            if (dc.bufferedAmount > 4 << 20) await drained(dc);
-            const piece = block.slice(o, o + CHUNK);
+        while (!verdict) {
+          reading = true;
+          const p = next();
+          p.catch(() => { /* reported through the race below */ });
+          const block = await Promise.race([p, settled.then(() => null)]);
+          reading = false;
+          if (!block) break;
+          for (let o = 0; o < block.byteLength && !verdict; o += CHUNK) {
+            if (conn !== c || !c.open) { settle('lost'); break; }
+            if (dc.bufferedAmount > 4 << 20) await drained(dc, () => !!verdict);
+            const piece = block.slice(o, o + CHUNK).buffer;
             c.send(piece);
             queued += piece.byteLength;
           }
         }
-        c.send(JSON.stringify({ t: 'end', id: e.id }));
-        return await acked;
-      } catch {
-        return false;
+        if (!verdict) {
+          // Say how much was really sent; the screen checks it got exactly that.
+          c.send(JSON.stringify({ t: 'end', id: e.id, size: queued }));
+          ended = true;
+        }
+        return await settled;
+      } catch (err) {
+        log(reading ? 'could not read' : 'could not send', e.file.name + ':', errText(err), (err && err.message) || '');
+        if (reading && !e.err) e.err = errText(err);
+        return verdict || (reading ? 'read' : 'lost');
       } finally {
         clearInterval(tick);
         acks.delete(e.id);
+        sending--;
       }
     }
 
@@ -705,7 +1049,7 @@
     async function prep(e) {
       if (e.kind !== 'image') return;
       try {
-        const bmp = await createImageBitmap(e.file);
+        const bmp = await within(createImageBitmap(e.data || e.file), 8000);
         const s = Math.min(1, 720 / Math.max(bmp.width, bmp.height));
         const cv = el('canvas');
         cv.width = Math.max(1, Math.round(bmp.width * s));
@@ -714,45 +1058,140 @@
         const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', .72));
         if (blob) { e.thumb = blob; e.w = bmp.width; e.h = bmp.height; }
         if (bmp.close) bmp.close();
-      } catch { /* the screen will show it once the whole file has arrived */ }
+      } catch (err) {
+        // The screen will show it once the whole file has arrived.
+        log('no preview for', e.file.name + ':', errText(err));
+      }
     }
 
     // ── the deck of things waiting to be thrown ──
+    function release(e) {
+      if (e.url) { URL.revokeObjectURL(e.url); e.url = null; }
+      held -= e.mem;
+      e.mem = 0;
+      e.data = null;
+    }
+
+    function drop(e) {
+      const i = queue.indexOf(e);
+      if (i < 0) return;
+      queue.splice(i, 1);
+      if (e.el) e.el.remove();
+      release(e);
+    }
+
+    // Takes hold of a picked file: copies it into memory if it fits, and
+    // makes its preview from that copy, so the phone is asked for it only once.
+    async function take(e) {
+      if (!queue.includes(e)) return;
+      const file = e.file;
+      const t0 = performance.now();
+      try {
+        if (file.size <= MEM_EACH && held + file.size <= MEM_ALL) {
+          const { buf, how } = await readWhole(file);
+          e.data = new Blob([buf], { type: file.type });
+          e.mem = buf.byteLength;
+          held += e.mem;
+          log('opened', file.name, '·', fmtSize(e.mem), 'in', Math.round(performance.now() - t0) + ' ms (' + how + ')',
+            e.mem !== file.size ? '· the device had said ' + file.size + ' bytes' : '');
+        } else {
+          // Too big to hold. Check the device will at least start handing it over.
+          let ok = false;
+          try {
+            ok = (await within(file.slice(0, 65536).arrayBuffer(), 20000)).byteLength > 0 || !file.size;
+          } catch (err) {
+            log('first piece refused:', errText(err));
+          }
+          if (!ok && typeof file.stream === 'function') {
+            const rd = file.stream().getReader();
+            const first = await within(rd.read(), 20000);
+            rd.cancel().catch(() => { /* nothing to cancel */ });
+            ok = !!(first.value && first.value.byteLength);
+          }
+          if (!ok) throw named('Unreadable');
+          log(file.name, 'will be read as it is sent');
+        }
+      } catch (err) {
+        e.err = errText(err);
+        log('could not open', file.name + ':', e.err, (err && err.message) || '');
+      }
+      if (!e.err) {
+        if (e.kind !== 'file') e.url = URL.createObjectURL(e.data || file);
+        await prep(e);
+        if (e.w && e.h) e.ar = clamp(e.w / e.h, .8, 1.78);
+      }
+      e.state = e.err ? 'failed' : 'ready';
+      if (!queue.includes(e)) { release(e); return; }
+      fill(e);
+      shapeDeck();
+      hint();
+    }
+
     function addFiles(list) {
+      const batch = [];
       for (const file of list) {
-        const e = { id: 'f' + ++uid, file, kind: kindOf(file.type, file.name), url: null, thumb: null, w: 0, h: 0, ar: 4 / 3, el: null, busy: false };
-        if (e.kind !== 'file') e.url = URL.createObjectURL(file);
-        e.ready = prep(e);
+        const e = {
+          id: 'f' + Date.now().toString(36) + '-' + ++uid, file, data: null, mem: 0,
+          kind: kindOf(file.type, file.name), state: 'reading', err: null,
+          url: null, thumb: null, w: 0, h: 0, ar: 4 / 3, el: null, busy: false,
+        };
+        log('picked', file.name, '·', file.type || 'no type', '·', fmtSize(file.size));
         queue.push(e);
+        // One at a time: asked for many files at once, a phone tends to refuse some.
+        e.ready = reads = reads.then(() => take(e)).catch((err) => {
+          log('unexpected:', errText(err), (err && err.message) || '');
+          e.err = e.err || errText(err);
+          e.state = 'failed';
+          fill(e);
+          hint();
+        });
+        batch.push(e.ready);
       }
       renderDeck();
+      return Promise.all(batch);
+    }
+
+    // Puts the right thing on a card: a soft pulse while the file is being
+    // opened, then the picture, the video, or a plain file card.
+    function fill(e) {
+      const c = e.el;
+      if (!c) return;
+      c.classList.toggle('loading', e.state === 'reading');
+      for (const n of [...c.children]) if (!n.classList.contains('sendchip')) n.remove();
+      if (e.state === 'reading') return;
+      const info = { name: e.file.name, size: (e.data || e.file).size };
+      const shape = (w, h) => { if (w && h) { e.ar = clamp(w / h, .8, 1.78); shapeDeck(); } };
+      const plain = (node) => { node.replaceWith(fileCard(info)); e.ar = 4 / 3; shapeDeck(); };
+      let node;
+      if (e.err || e.kind === 'file') {
+        node = fileCard(info);
+        if (e.err) {
+          node.classList.add('failed');
+          node.querySelector('span').textContent = 'Couldn’t be opened · ' + e.err;
+        }
+      } else if (e.kind === 'image') {
+        node = new Image();
+        node.alt = '';
+        node.draggable = false;
+        node.onload = () => shape(node.naturalWidth, node.naturalHeight);
+        node.onerror = () => { log('this browser cannot show', e.file.name, '- sending it as a file'); plain(node); };
+        node.src = e.url;
+      } else {
+        node = el('video');
+        node.muted = true;
+        node.playsInline = true;
+        node.preload = 'metadata';
+        node.onloadedmetadata = () => shape(node.videoWidth, node.videoHeight);
+        node.onerror = () => plain(node);
+        node.src = e.url + '#t=0.1';
+      }
+      c.prepend(node);
     }
 
     function buildCard(e) {
-      const c = el('div', 'card');
-      const shape = (w, h) => { if (w && h) { e.ar = clamp(w / h, .8, 1.78); shapeDeck(); } };
-      const plain = (node) => { node.replaceWith(fileCard(e.file)); e.ar = 4 / 3; shapeDeck(); };
-      if (e.kind === 'image') {
-        const im = new Image();
-        im.alt = '';
-        im.draggable = false;
-        im.onload = () => shape(im.naturalWidth, im.naturalHeight);
-        im.onerror = () => plain(im);
-        im.src = e.url;
-        c.append(im);
-      } else if (e.kind === 'video') {
-        const v = el('video');
-        v.muted = true;
-        v.playsInline = true;
-        v.preload = 'metadata';
-        v.onloadedmetadata = () => shape(v.videoWidth, v.videoHeight);
-        v.onerror = () => plain(v);
-        v.src = e.url + '#t=0.1';
-        c.append(v);
-      } else {
-        c.append(fileCard(e.file));
-      }
-      return c;
+      e.el = el('div', 'card');
+      fill(e);
+      return e.el;
     }
 
     // Cards waiting underneath take the top card's shape, so only their edge peeks out.
@@ -778,14 +1217,11 @@
         if (!node.classList.contains('leaving') && !top.some((e) => e.el === node)) node.remove();
       }
       top.forEach((e, i) => {
-        if (!e.el) e.el = buildCard(e);
+        if (!e.el) buildCard(e);
         e.el.dataset.depth = i;
         if (e.el.parentNode !== deck) deck.prepend(e.el);
       });
       shapeDeck();
-      const all = $('throwAll');
-      all.hidden = queue.length < 2;
-      all.textContent = `Throw all ${queue.length}`;
       hint();
     }
 
@@ -800,14 +1236,19 @@
       const e = queue[0];
       if (!e || e.busy) return false;
       const card = e.el;
-      if (!connected) {
+      const refuse = (text, ms) => {
         card.style.transform = '';
         card.classList.remove('nudge');
         void card.offsetWidth;
         card.classList.add('nudge');
-        toast('Not connected to your screen yet');
+        toast(text, ms);
         return false;
-      }
+      };
+      const unread = me.kind === 'computer' ? 'That one can’t be sent. Pick it again.' : 'That one can’t be sent. Pick it from Files instead.';
+      if (e.err) return refuse(unread, 3600);
+      // No screen has ever answered, or it has been looked for and not found.
+      if (!connected && (!everConnected || !$('tHelp').hidden)) return refuse('Not connected to your screen yet');
+
       e.busy = true;
       if (navigator.vibrate) navigator.vibrate(12);
       chip(card, 'Sending…');
@@ -815,14 +1256,33 @@
 
       const t0 = performance.now();
       await e.ready;
-      const ok = await sendEntry(e, (p) => {
-        if (performance.now() - t0 > 700) chip(card, `Sending… ${Math.round(p * 100)}%`);
-      });
-      if (!ok) {
+      let res = 'read';
+      for (let go = 1; go <= 2 && !e.err; go++) {
+        if (!connected) chip(card, 'Reconnecting…');
+        if (!(await link())) { res = 'away'; break; }
+        chip(card, 'Sending…');
+        res = await sendEntry(e, (p) => {
+          if (performance.now() - t0 > 700) chip(card, `Sending… ${Math.round(p * 100)}%`);
+        });
+        log('sent', e.file.name, '→', res, go > 1 ? '(second go)' : '');
+        if (res === 'ok' || res === 'read') break;
+        chip(card, 'Trying again…');
+      }
+      if (res !== 'ok') {
         e.busy = false;
         chip(card, null);
         card.style.transform = '';
-        toast('That one didn’t go through. Try again.');
+        if (res === 'read') {
+          e.err = e.err || 'Stalled';
+          e.state = 'failed';
+          fill(e);
+          hint();
+          toast(unread, 3600);
+        } else {
+          toast(res === 'away' ? 'Can’t reach your screen. Is its page still open?'
+            : res === 'bad' ? 'It didn’t arrive in one piece. Try again.'
+            : 'The connection dropped part-way. Try again.', 4200);
+        }
         return false;
       }
       const hold = 260 - (performance.now() - t0);
@@ -836,7 +1296,7 @@
       card.style.opacity = '.3';
       setTimeout(() => {
         card.remove();
-        if (e.url) URL.revokeObjectURL(e.url);
+        release(e);
         if (!queue.length) renderDeck();
       }, 440);
       if (queue.length) renderDeck();
@@ -897,9 +1357,19 @@
     let lastFlick = 0;
 
     function hint() {
+      const top = queue[0];
+      const stuck = !!(top && top.err);
       const touch = matchMedia('(pointer: coarse)').matches;
-      $('hintText').textContent = flickOn ? 'Swipe up, or flick your phone' : touch ? 'Swipe up to throw' : 'Drag up, or press Enter';
-      $('enableFlick').hidden = !needsTap || flickOn;
+      $('tDeck').classList.toggle('stuck', stuck);
+      $('hintText').textContent = stuck ? `${mine} wouldn’t hand this one to the browser`
+        : flickOn ? 'Swipe up, or flick your phone'
+        : touch ? 'Swipe up to throw' : 'Drag up, or press Enter';
+      $('enableFlick').hidden = stuck || !needsTap || flickOn;
+      $('addMore').textContent = !stuck ? 'Add more' : me.kind === 'computer' ? 'Pick it again' : 'Pick it from Files';
+      $('dropTop').hidden = !stuck;
+      const all = $('throwAll');
+      all.hidden = stuck || queue.length < 2;
+      all.textContent = `Throw all ${queue.length}`;
     }
 
     function onMotion(ev) {
@@ -923,7 +1393,7 @@
       if (hot >= 40 && peak > 14 && now - lastFlick > 1100) {
         hot = 0; peak = 0;
         const e = queue[0];
-        if (e && !e.busy && !drag && connected && !document.hidden) { lastFlick = now; throwTop(); }
+        if (e && !e.busy && !e.err && !drag && connected && !document.hidden) { lastFlick = now; throwTop(); }
       }
     }
     const listen = () => addEventListener('devicemotion', onMotion);
@@ -948,15 +1418,35 @@
     }
 
     // ── picking files ──
-    const pick = (input) => { lastInput = input; input.click(); };
+    const pick = (input) => {
+      lastInput = input;
+      picking = true;
+      // The page may be frozen while the picker is open; tell the screen not
+      // to read the silence as this device having left.
+      say({ t: 'away' });
+      input.click();
+    };
     $('pickPhotos').addEventListener('click', () => pick($('inPhotos')));
     $('pickFiles').addEventListener('click', () => pick($('inFiles')));
-    $('addMore').addEventListener('click', () => lastInput.click());
+    $('addMore').addEventListener('click', () => pick(queue[0] && queue[0].err ? $('inFiles') : lastInput));
+    $('dropTop').addEventListener('click', () => {
+      const e = queue[0];
+      if (e && !e.busy) { drop(e); renderDeck(); }
+    });
     for (const id of ['inPhotos', 'inFiles']) {
-      $(id).addEventListener('change', (ev) => {
-        addFiles([...ev.target.files]);
-        ev.target.value = '';
+      const input = $(id);
+      input.addEventListener('change', async () => {
+        picking = false;
+        const files = [...input.files];
+        log('the picker gave', files.length, files.length === 1 ? 'file' : 'files');
+        if (!files.length) return;
+        // A fresh pick replaces anything that couldn't be opened.
+        for (const e of queue.filter((x) => x.err && !x.busy)) drop(e);
+        await addFiles(files);
+        // Cleared only once everything has been read, so the same file can be picked again.
+        if (!picking) input.value = '';
       });
+      input.addEventListener('cancel', () => { picking = false; log('the picker was closed without a choice'); });
     }
     $('throwAll').addEventListener('click', async () => {
       while (queue.length && (await throwTop())) await sleep(90);
@@ -967,6 +1457,10 @@
       if (ev.dataTransfer && ev.dataTransfer.files.length) addFiles([...ev.dataTransfer.files]);
     });
 
+    const idle = () => !queue.length && !sending && !picking;
+    checkVersion(idle);
+    setInterval(() => { if (!document.hidden) checkVersion(idle); }, 600000);
+
     renderDeck();
     boot();
   }
@@ -974,6 +1468,8 @@
   // ───────────────────────── join by code ─────────────────────────
   function startJoin() {
     $('vJoin').hidden = false;
+    fiveTaps(document.querySelector('#vJoin .brand'));
+    checkVersion(() => true);
     const input = $('joinCode');
     input.addEventListener('input', () => {
       const c = cleanCode(input.value);
