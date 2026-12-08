@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<meta name="robots" content="noindex">
+<title>Throw</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23141414'/%3E%3Cpath d='M18 36l14-14 14 14' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ─────────── The screen: the device that catches what you throw ─────────── -->
+<main class="view screen" id="vScreen" hidden>
+  <div class="stage">
+    <div class="device" id="device" data-state="pair">
+      <svg class="lights" id="lights" aria-hidden="true"><rect class="glow"/><rect class="dash"/></svg>
+      <div class="glass">
+
+        <section class="pane pair">
+          <div class="qr" id="qr" role="img" aria-label="QR code that connects your phone"></div>
+          <div class="pair-copy">
+            <h1>Scan to connect your phone.</h1>
+            <p>Point your camera at the code. Whatever you throw lands on this screen, straight from your phone and never uploaded.</p>
+            <p class="code-line">No camera? Open <b id="pairHost"></b> on the other device and enter <b class="code" id="pairCode">····-····</b></p>
+          </div>
+        </section>
+
+        <section class="pane ready">
+          <h1>Ready when you are.</h1>
+          <p>Pick something on your phone, then swipe up or flick it this way.</p>
+        </section>
+
+        <section class="pane viewer">
+          <div class="backdrop" id="backdrop"></div>
+          <div class="vtop">
+            <div class="vday"><b>Today</b><span id="vName"></span></div>
+            <div class="vmeta">
+              <span id="vCount"></span>
+              <button class="chip" id="saveOne" type="button">Save</button>
+              <button class="chip" id="saveAll" type="button">Save all</button>
+            </div>
+          </div>
+          <div class="vmain" id="vMain"></div>
+          <div class="strip" id="strip"></div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+  <footer class="caption">
+    <span class="status wait" id="sStatus"><i class="dot"></i><span id="sStatusText">Starting…</span></span>
+    <button class="textbtn" id="showCode" type="button" hidden>Pair another device</button>
+    <a class="textbtn" href="?send">Send from this device</a>
+  </footer>
+</main>
+
+<!-- ─────────── The thrower: the device you send from ─────────── -->
+<main class="view thrower" id="vThrow" hidden>
+  <header class="t-top">
+    <span class="brand">Throw</span>
+    <span class="status wait" id="tStatus"><i class="dot"></i><span id="tStatusText">Connecting…</span></span>
+  </header>
+
+  <div class="t-help" id="tHelp" hidden>
+    <p>Can’t find your screen. Open <b id="helpHost"></b> on your laptop and this page will connect on its own. If it doesn’t, scan the laptop’s code again.</p>
+    <a class="textbtn" href="?join">Enter a code instead</a>
+  </div>
+
+  <section class="t-empty" id="tEmpty">
+    <h1 id="tTitle">Throw something.</h1>
+    <p id="tCopy">Pick one or more. They go straight to the laptop and are never uploaded.</p>
+    <button class="pill primary" id="pickPhotos" type="button">Choose photos</button>
+    <button class="textbtn" id="pickFiles" type="button">or any other file</button>
+  </section>
+
+  <section class="t-deck" id="tDeck" hidden>
+    <div class="deck" id="deck"></div>
+    <div class="hint">
+      <svg width="30" height="14" viewBox="0 0 30 14" aria-hidden="true"><path d="M3 12 15 3l12 9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="hintText">Swipe up to throw</span>
+      <button class="textbtn" id="enableFlick" type="button" hidden>Turn on flick to throw</button>
+    </div>
+    <div class="t-actions">
+      <button class="pill ghost" id="addMore" type="button">Add more</button>
+      <button class="pill ghost" id="throwAll" type="button" hidden>Throw all</button>
+    </div>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="inPhotos" accept="image/*,video/*" multiple hidden>
+  <input type="file" id="inFiles" multiple hidden>
+</main>
+
+<!-- ─────────── Join: type a screen's code by hand ─────────── -->
+<main class="view join" id="vJoin" hidden>
+  <header class="t-top"><span class="brand">Throw</span></header>
+  <section class="j-body">
+    <h1>Find your screen.</h1>
+    <p>Open this site on your laptop and scan the code it shows with your camera. Or type that code here.</p>
+    <form id="joinForm" novalidate>
+      <input id="joinCode" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" placeholder="XXXX-XXXX" aria-label="Screen code">
+      <p class="j-error" id="joinError" hidden>That code doesn’t look right. It’s eight letters and numbers.</p>
+      <button class="pill primary" type="submit">Connect</button>
+    </form>
+    <a class="textbtn" href="?screen">Use this device as the screen</a>
+  </section>
+</main>
+
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
