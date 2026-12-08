@@ -15,7 +15,7 @@
   };
 
   const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
-  const BUILD = 7;
+  const BUILD = 8;
 
   // ── a running log, opened by tapping the name (or the status line) five times ──
   const born = performance.now();
@@ -237,6 +237,381 @@
     return svg;
   }
 
+  // ── the arrival ring ──
+  // While something big is on its way, a ring of light is spun out of a few
+  // hundred specks that stream up from the bottom edge, where the phone is.
+  // How far round it glows is how much has arrived; when the last of it
+  // lands, the ring lets go.
+  const TAU = Math.PI * 2;
+  const AURORA = [[79, 172, 254], [139, 123, 255], [232, 121, 249], [255, 106, 136], [255, 170, 70], [255, 214, 90], [94, 231, 200]];
+  const shades = (gain) => Array.from({ length: 84 }, (_, i) => {
+    const f = (i / 84) * AURORA.length;
+    const a = AURORA[Math.floor(f) % AURORA.length];
+    const b = AURORA[(Math.floor(f) + 1) % AURORA.length];
+    const k = f - Math.floor(f);
+    return a.map((v, j) => Math.round((v + (b[j] - v) * k) * gain)).join(',');
+  });
+  const SHADES_DARK = shades(1);
+  const SHADES_LIGHT = shades(.86); // a touch deeper, to hold up on white
+  const easeOut = (k) => 1 - (1 - k) ** 3;
+
+  function makeRing() {
+    const cv = el('canvas', 'rx-ring');
+    const g = cv.getContext('2d');
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let W = 0;
+    let H = 0;
+    let R = 0;
+    let dpr = 1;
+    let specks = [];
+    let raf = 0;
+    let born = 0;
+    let last = 0;
+    let goal = 0;
+    let shown = 0;
+    let dark = true;
+    let cone = null;
+    const blooms = new Map(); // a soft dot of each colour, drawn once and reused
+    let letGo = 0; // when the ring let go; 0 while it is still filling
+    let after = null;
+
+    function seed() {
+      const n = R > 120 ? 900 : 520;
+      specks = Array.from({ length: n }, () => {
+        const big = Math.random() < .1;
+        const stray = Math.random() < .2; // a loose haze around the ring proper
+        return {
+          a: Math.random() * TAU, // where on the ring it starts
+          w: .22 + Math.random() * .5, // how fast it travels round
+          r: ((Math.random() + Math.random() + Math.random() - 1.5) / 1.5) * (stray ? 2.7 : 1), // how far off the centre line, mostly close
+          dim: stray ? .42 : 1,
+          ph: Math.random() * TAU,
+          sp: (.5 + Math.random() * 1.6) * (Math.random() < .5 ? -1 : 1),
+          s: big ? 1.9 + Math.random() * 1.5 : .55 + Math.random() * 1.1,
+          d: Math.random() * .55, // how long it waits before setting off
+          sx: Math.random() - .5,
+          curl: Math.random() - .5,
+          tw: Math.random() * TAU,
+          out: .35 + Math.random(),
+        };
+      });
+    }
+
+    function bloom(tone) {
+      let b = blooms.get(tone);
+      if (!b) {
+        b = el('canvas');
+        b.width = b.height = 64;
+        const c = b.getContext('2d');
+        const fall = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+        fall.addColorStop(0, `rgba(${tone},1)`);
+        fall.addColorStop(.35, `rgba(${tone},.42)`);
+        fall.addColorStop(1, `rgba(${tone},0)`);
+        c.fillStyle = fall;
+        c.fillRect(0, 0, 64, 64);
+        blooms.set(tone, b);
+      }
+      return b;
+    }
+
+    function fit() {
+      const host = cv.parentNode;
+      if (!host || !host.clientWidth || !host.clientHeight) return;
+      W = host.clientWidth;
+      H = host.clientHeight;
+      dpr = Math.min(2, devicePixelRatio || 1);
+      const r = clamp(Math.min(W, H) * .31, 64, 190);
+      const fresh = !specks.length || Math.abs(r - R) > 36;
+      R = r;
+      cv.width = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+      host.style.setProperty('--rx-r', R + 'px');
+      cone = null;
+      if (g.createConicGradient) {
+        cone = g.createConicGradient(-Math.PI / 2, W / 2, H / 2);
+        AURORA.forEach((c, i) => cone.addColorStop(i / AURORA.length, `rgb(${c.join(',')})`));
+        cone.addColorStop(1, `rgb(${AURORA[0].join(',')})`);
+      }
+      if (calm) still(); else if (fresh) seed();
+    }
+
+    // For anyone who has asked for less motion: a plain ring that fills.
+    function still() {
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      g.lineWidth = 5;
+      g.lineCap = 'round';
+      g.strokeStyle = dark ? 'rgba(255,255,255,.16)' : 'rgba(60,60,67,.16)';
+      g.beginPath(); g.arc(W / 2, H / 2, R, 0, TAU); g.stroke();
+      if (goal <= 0) return;
+      g.strokeStyle = cone || 'rgb(79,172,254)';
+      g.beginPath(); g.arc(W / 2, H / 2, R, -Math.PI / 2, -Math.PI / 2 + goal * TAU); g.stroke();
+    }
+
+    function frame(now) {
+      raf = 0;
+      const dt = Math.min(1, (now - last) / 1000);
+      last = now;
+      const T = (now - born) / 1000;
+      shown += (goal - shown) * (1 - Math.exp(-dt * 7));
+      const gone = letGo ? (now - letGo) / 1000 : 0;
+      const cx = W / 2;
+      const cy = H / 2;
+      const tones = dark ? SHADES_DARK : SHADES_LIGHT;
+
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      g.globalCompositeOperation = dark ? 'lighter' : 'source-over';
+
+      // The ring leans slowly, like a coin that never quite settles.
+      const tx = .34 * Math.sin(T * .47);
+      const ty = .34 * Math.cos(T * .39);
+      const cX = Math.cos(tx);
+      const sX = Math.sin(tx);
+      const cY = Math.cos(ty);
+      const sY = Math.sin(ty);
+      const lit = letGo ? TAU : shown * TAU;
+      const push = letGo ? easeOut(Math.min(1, gone / .75)) : 0;
+      const fade = letGo ? Math.max(0, 1 - gone / .62) : 1;
+      const idle = dark ? '255,255,255' : '60,60,67';
+      const lead = Math.min(1, T / .9);
+
+      // Under the specks, the part that has arrived glows as one soft band.
+      const beads = Math.ceil((lit / TAU) * 80);
+      const span = R * .46 * (1 + push * .5);
+      g.globalAlpha = (dark ? .075 : .05) * lead * fade;
+      for (let i = 0; i <= beads; i++) {
+        const a = beads ? (lit * i) / beads : 0;
+        const rr = R * (1 + push * .9);
+        const x = rr * Math.sin(a);
+        const y = -rr * Math.cos(a);
+        const z1 = y * sX;
+        const x1 = x * cY + z1 * sY;
+        const k = 640 / (640 - (z1 * cY - x * sY));
+        g.drawImage(bloom(tones[Math.floor((a / TAU) * tones.length) % tones.length]), cx + x1 * k - span / 2, cy + y * cX * k - span / 2, span, span);
+      }
+      g.globalAlpha = 1;
+
+      for (const p of specks) {
+        const a = p.a + p.w * T;
+        const am = ((a % TAU) + TAU) % TAU;
+        const tube = p.r * R * .105;
+        const tp = p.ph + p.sp * T;
+        const rr = R + tube * Math.cos(tp) + push * p.out * R * 1.5;
+        const x = rr * Math.sin(a);
+        const y = -rr * Math.cos(a);
+        const z = tube * Math.sin(tp);
+        const y1 = y * cX - z * sX;
+        const z1 = y * sX + z * cX;
+        const x1 = x * cY + z1 * sY;
+        const z2 = z1 * cY - x * sY;
+        const k = 640 / (640 - z2);
+        let px = cx + x1 * k;
+        let py = cy + y1 * k;
+
+        // Setting off: up from the bottom edge, curling into place.
+        const e = easeOut(clamp((T - p.d) / .9, 0, 1));
+        if (e < 1) {
+          const fromX = cx + p.sx * W * .3;
+          const fromY = H + 24;
+          px = fromX + (px - fromX) * e + Math.sin(e * Math.PI) * p.curl * 90;
+          py = fromY + (py - fromY) * e;
+        }
+
+        const on = am < lit;
+        const head = on && !letGo ? Math.max(0, 1 - (lit - am) / .45) : 0;
+        const twinkle = .5 + .5 * Math.sin(T * 2.6 + p.tw);
+        const near = clamp(.5 + z2 / (R * .7), 0, 1);
+        const alpha = (on ? .55 + .45 * twinkle : dark ? .22 : .28) * (.62 + .38 * near) * Math.min(1, e * 1.8) * fade * p.dim;
+        if (alpha <= .012) continue;
+        const size = p.s * k * (on ? 1 + head * 1.1 : .85) * (1 + push * .6);
+        const tone = on ? tones[Math.floor((am / TAU) * tones.length) % tones.length] : idle;
+        if (on && p.s > 1.8) {
+          g.fillStyle = `rgba(${tone},${(alpha * .16).toFixed(3)})`;
+          g.beginPath(); g.arc(px, py, size * 3.4, 0, TAU); g.fill();
+        }
+        g.fillStyle = `rgba(${tone},${alpha.toFixed(3)})`;
+        g.beginPath(); g.arc(px, py, size, 0, TAU); g.fill();
+      }
+
+      // A bright bead leads the glow round.
+      if (!letGo && shown > .004 && shown < .998) {
+        const x = R * Math.sin(lit);
+        const y = -R * Math.cos(lit);
+        const z1 = y * sX;
+        const x1 = x * cY + z1 * sY;
+        const k = 640 / (640 - (z1 * cY - x * sY));
+        const hx = cx + x1 * k;
+        const hy = cy + y * cX * k;
+        const tone = tones[Math.floor(shown * tones.length) % tones.length];
+        const glow = g.createRadialGradient(hx, hy, 0, hx, hy, R * .2);
+        glow.addColorStop(0, `rgba(${dark ? '255,255,255' : tone},${(dark ? .9 : .55) * lead})`);
+        glow.addColorStop(.2, `rgba(${tone},${(dark ? .45 : .26) * lead})`);
+        glow.addColorStop(1, `rgba(${tone},0)`);
+        g.fillStyle = glow;
+        g.beginPath(); g.arc(hx, hy, R * .2, 0, TAU); g.fill();
+      }
+
+      // Letting go: one clean ripple, and the specks scatter.
+      if (letGo && gone < .75) {
+        const k = easeOut(gone / .75);
+        g.globalAlpha = (1 - k) * .85;
+        g.lineWidth = 2.5 * (1 - k) + .5;
+        g.strokeStyle = cone || 'rgb(79,172,254)';
+        g.beginPath(); g.arc(cx, cy, R * (1 + k * 1.25), 0, TAU); g.stroke();
+        g.globalAlpha = 1;
+      }
+      if (letGo && gone > .8) { settle(); return; }
+      raf = requestAnimationFrame(frame);
+    }
+
+    function stop() {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    function settle() {
+      stop();
+      const f = after;
+      after = null;
+      if (f) f();
+    }
+
+    return {
+      el: cv,
+      radius: () => R,
+      fit,
+      stop,
+      start(isDark) {
+        stop();
+        dark = isDark;
+        letGo = 0;
+        after = null;
+        goal = shown = 0;
+        specks = [];
+        born = last = performance.now();
+        fit();
+        if (!calm) raf = requestAnimationFrame(frame);
+      },
+      set(p) {
+        goal = clamp(p, 0, 1);
+        if (calm) still();
+      },
+      // Plays the ending, then calls back. Straight away if nobody is watching.
+      finish(done) {
+        if (calm || document.hidden || !raf) { stop(); done(); return; }
+        letGo = performance.now();
+        after = done;
+        setTimeout(() => { if (after === done) settle(); }, 1300);
+      },
+    };
+  }
+
+  // ── reading a screen's code with the camera ──
+  // Opened from the home screen there is no browser to scan for you, so the
+  // page reads the code itself, where the phone can do that.
+  const scanReady = navigator.mediaDevices && navigator.mediaDevices.getUserMedia && 'BarcodeDetector' in window
+    ? BarcodeDetector.getSupportedFormats().then((f) => f.includes('qr_code')).catch(() => false)
+    : Promise.resolve(false);
+
+  // The code inside whatever a QR says: one of this site's links, or a bare code.
+  function codeIn(text) {
+    const t = String(text || '').trim();
+    let c = '';
+    try {
+      const u = new URL(t);
+      if (u.host === location.host) c = cleanCode(u.searchParams.get('r'));
+    } catch {
+      if (t.length <= 12) c = cleanCode(t);
+    }
+    return CODE_RE.test(c) ? c : '';
+  }
+
+  // Shows the camera until it sees a code. Resolves with the code, or '' if given up on.
+  async function scanForCode() {
+    const box = $('scan');
+    const video = $('scanVideo');
+    const note = $('scanNote');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+    } catch (err) {
+      log('no camera:', errText(err));
+      toast(err && err.name === 'NotAllowedError'
+        ? 'Camera access is off for this site. Allow it in your browser settings, or type the code.'
+        : 'The camera couldn’t be opened. Type the code instead.', 5600);
+      return '';
+    }
+    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    note.textContent = 'Point your camera at the code on your computer.';
+    video.srcObject = stream;
+    box.hidden = false;
+    video.play().catch(() => { /* it starts once it can */ });
+    log('camera open');
+
+    return new Promise((resolve) => {
+      let over = false;
+      let fails = 0;
+      let timer = 0;
+      const end = (code, wentBack) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        for (const t of stream.getTracks()) t.stop();
+        video.srcObject = null;
+        box.hidden = true;
+        box.classList.remove('found');
+        $('scanClose').removeEventListener('click', cancel);
+        document.removeEventListener('visibilitychange', away);
+        removeEventListener('popstate', back);
+        // Given up on: drop the step that was added so the phone's Back button closes the camera.
+        if (!code && !wentBack) history.back();
+        resolve(code);
+      };
+      const cancel = () => end('');
+      const back = () => end('', true);
+      const away = () => { if (document.hidden) end(''); };
+      $('scanClose').addEventListener('click', cancel);
+      document.addEventListener('visibilitychange', away);
+      history.pushState({ scan: true }, '');
+      addEventListener('popstate', back);
+
+      const look = async () => {
+        if (over) return;
+        if (video.readyState >= 2) {
+          try {
+            const hits = await detector.detect(video);
+            if (over) return;
+            fails = 0;
+            for (const h of hits) {
+              const c = codeIn(h.rawValue);
+              if (!c) continue;
+              log('scanned', prettyCode(c));
+              box.classList.add('found');
+              if (navigator.vibrate) navigator.vibrate(18);
+              timer = setTimeout(() => end(c), 450);
+              return;
+            }
+            if (hits.length) note.textContent = 'That isn’t a Throw code. Scan the one on your computer.';
+          } catch (err) {
+            // A phone may need a moment to fetch its code reader the first time it is used.
+            if (++fails === 1) log('scan error:', errText(err), (err && err.message) || '');
+            if (fails === 12) note.textContent = 'Getting the scanner ready…';
+            if (fails > 90) {
+              toast('Scanning isn’t working on this phone. Type the code instead.', 5600);
+              end('');
+              return;
+            }
+          }
+        }
+        timer = setTimeout(look, 140);
+      };
+      look();
+    });
+  }
+
   // ───────────────────────── the screen ─────────────────────────
   function startScreen() {
     const device = $('device');
@@ -258,6 +633,19 @@
     const items = [];
     const put = []; // saved and cleared off the screen, but still held for a while
     const have = new Set(); // what has already arrived, by sender and id
+
+    // What shows while something big is arriving: the ring, and the count inside it.
+    const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+    const rx = { el: el('div', 'rx'), ring: makeRing(), item: null, leaving: false, num: el('b'), of: el('div', 'rx-of'), eta: el('div', 'rx-eta') };
+    {
+      const core = el('div', 'rx-core');
+      const num = el('div', 'rx-num');
+      const sign = el('i');
+      sign.textContent = '%';
+      num.append(rx.num, sign);
+      core.append(num, rx.of, rx.eta);
+      rx.el.append(rx.ring.el, core);
+    }
 
     function renderPair() {
       const tiles = $('pairCode');
@@ -405,8 +793,9 @@
       if (inc.dup) return;
       inc.parts.push(buf);
       const item = inc.item;
-      item.progress = item.size ? Math.min(1, inc.got / item.size) : 1;
       const now = performance.now();
+      if (!item.t0) item.t0 = now;
+      item.progress = item.size ? Math.min(1, inc.got / item.size) : 1;
       if (now - item.painted > 80) { item.painted = now; paintProgress(item); }
     }
 
@@ -421,6 +810,8 @@
         w: m.w > 0 ? +m.w : 0, h: m.h > 0 ? +m.h : 0,
         thumbUrl: null, url: null, done: false, shown: false,
         progress: 0, painted: 0, thumbEl: null, barEl: null, progEl: null,
+        // Big things get the ring from the start; anything else only if it drags on.
+        ring: size > 6e6, t0: 0,
       };
       lastKind = st.kind;
       const dup = have.has(st.did + '/' + item.sid);
@@ -497,7 +888,20 @@
       updateCount();
       showPair = false;
       update();
-      flyIn(item);
+      if (item.ring && !item.done && !document.hidden) {
+        // The ring is its own entrance. Let the one before it finish its bow first.
+        const show = () => { if (items.includes(item)) { select(item); cheer(); } };
+        if (rx.leaving) setTimeout(show, 650); else show();
+      } else {
+        flyIn(item);
+      }
+      if (!item.done && !item.ring) {
+        setTimeout(() => {
+          if (item.done || !items.includes(item)) return;
+          item.ring = true;
+          if (current === item) renderMain();
+        }, 900);
+      }
     }
 
     function fillThumb(item) {
@@ -527,6 +931,39 @@
       const pct = Math.round(item.progress * 100) + '%';
       if (item.barEl) item.barEl.style.width = pct;
       if (current === item && item.progEl) item.progEl.textContent = 'Receiving ' + pct;
+      if (rx.item === item && !rx.leaving) paintRx(item);
+    }
+
+    function paintRx(item) {
+      rx.ring.set(item.progress);
+      rx.num.textContent = Math.round(item.progress * 100);
+      const got = item.progress * item.size;
+      const unit = item.size >= 1073741824 ? [1073741824, 2, 'GB'] : item.size >= 1048576 ? [1048576, 1, 'MB'] : [1024, 0, 'KB'];
+      rx.of.textContent = `${(got / unit[0]).toFixed(unit[1])} of ${(item.size / unit[0]).toFixed(unit[1])} ${unit[2]}`;
+      const secs = item.t0 ? (performance.now() - item.t0) / 1000 : 0;
+      let eta = '';
+      if (secs > 1.2 && got > 0) {
+        const left = (item.size - got) / (got / secs);
+        eta = left < 4 ? 'Almost there'
+          : left < 50 ? `About ${Math.max(5, Math.round(left / 5) * 5)} seconds left`
+          : left < 90 ? 'About a minute left'
+          : `About ${Math.round(left / 60)} minutes left`;
+      }
+      rx.eta.textContent = eta;
+    }
+
+    function dropRx() {
+      rx.ring.stop();
+      rx.el.remove();
+      rx.item = null;
+      rx.leaving = false;
+    }
+
+    // The frame's glow flares for a moment: something has landed.
+    function cheer() {
+      device.classList.remove('catch');
+      void device.offsetWidth;
+      device.classList.add('catch');
     }
 
     function refresh(item) {
@@ -564,15 +1001,48 @@
       node.style.width = r.width + 'px';
       node.style.height = r.height + 'px';
     }
-    new ResizeObserver(sizeShot).observe(main);
+    new ResizeObserver(() => { sizeShot(); if (rx.item) rx.ring.fit(); }).observe(main);
 
     function renderMain() {
       const item = current;
       main.textContent = '';
       const bd = $('backdrop');
+      if (rx.item && rx.item !== item) dropRx();
       if (!item) { bd.style.backgroundImage = 'none'; $('vName').textContent = ''; return; }
       item.progEl = null;
       const demote = () => { item.kind = 'file'; refresh(item); };
+      const pic = item.kind === 'image' ? item.thumbUrl || item.url : null;
+      bd.style.backgroundImage = pic ? `url("${pic}")` : 'none';
+      $('vName').textContent = item.name;
+      $('saveOne').disabled = !item.done;
+
+      if (!item.done && item.ring) {
+        // Still arriving, and worth watching: its preview out of focus, the ring over it.
+        const under = item.kind === 'image' && item.thumbUrl && item.w && item.h;
+        if (under) {
+          const im = new Image();
+          im.className = 'shot under';
+          im.alt = '';
+          im.draggable = false;
+          im.src = item.thumbUrl;
+          main.append(im);
+          sizeShot();
+        }
+        rx.el.classList.toggle('over', !!under);
+        rx.el.classList.remove('gone');
+        main.append(rx.el);
+        if (rx.item !== item) {
+          rx.item = item;
+          rx.leaving = false;
+          rx.ring.start(darkScheme.matches);
+        } else {
+          rx.ring.fit();
+        }
+        rx.el.classList.toggle('small', rx.ring.radius() < 112);
+        paintRx(item);
+        return;
+      }
+
       let node;
       if (item.kind === 'image' && (item.url || item.thumbUrl)) {
         node = new Image();
@@ -597,10 +1067,18 @@
         item.progEl.textContent = 'Receiving ' + Math.round(item.progress * 100) + '%';
         main.append(item.progEl);
       }
-      const pic = item.kind === 'image' ? item.thumbUrl || item.url : null;
-      bd.style.backgroundImage = pic ? `url("${pic}")` : 'none';
-      $('vName').textContent = item.name;
-      $('saveOne').disabled = !item.done;
+      if (rx.item === item) {
+        // All here, with the ring still showing: it lets go, and the thing itself comes into focus.
+        if (!rx.leaving) {
+          rx.leaving = true;
+          rx.el.classList.add('gone');
+          rx.ring.set(1);
+          node.classList.add('develop');
+          cheer();
+          rx.ring.finish(dropRx);
+        }
+        if (rx.item === item) main.append(rx.el);
+      }
     }
 
     function select(item) {
@@ -616,9 +1094,7 @@
       const land = () => {
         if (!items.includes(item)) return;
         select(item);
-        device.classList.remove('catch');
-        void device.offsetWidth;
-        device.classList.add('catch');
+        cheer();
       };
       if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) { land(); return; }
 
@@ -1237,7 +1713,7 @@
       const c = e.el;
       if (!c) return;
       c.classList.toggle('loading', e.state === 'reading');
-      for (const n of [...c.children]) if (!n.classList.contains('sendchip')) n.remove();
+      for (const n of [...c.children]) if (!n.classList.contains('sendveil')) n.remove();
       if (e.state === 'reading') return;
       const info = { name: e.file.name, size: (e.data || e.file).size };
       const shape = (w, h) => { if (w && h) { e.ar = clamp(w / h, .8, 1.78); shapeDeck(); } };
@@ -1305,11 +1781,29 @@
       hint();
     }
 
-    function chip(card, text) {
-      let c = card.querySelector('.sendchip');
-      if (!text) { if (c) c.remove(); return; }
-      if (!c) { c = el('div', 'sendchip'); card.append(c); }
-      c.textContent = text;
+    // What the top card wears while it is on its way: a ring that fills, and a word.
+    // Quick sends never show it; it fades in only if the wait is worth explaining.
+    function chip(card, text, p) {
+      let v = card.querySelector('.sendveil');
+      if (!text) { if (v) v.remove(); card.classList.remove('busy'); return; }
+      if (!v) {
+        v = el('div', 'sendveil');
+        const ring = el('div', 'sendring');
+        const num = el('span');
+        num.append(el('b'), el('i'));
+        ring.append(num);
+        v.append(ring, el('em'));
+        card.append(v);
+        card.classList.add('busy');
+      }
+      const ring = v.firstChild;
+      const known = typeof p === 'number';
+      const pct = known ? Math.round(p * 100) : 24;
+      ring.classList.toggle('spin', !known);
+      ring.style.setProperty('--p', pct);
+      ring.querySelector('b').textContent = known ? pct : '';
+      ring.querySelector('i').textContent = known ? '%' : '';
+      v.lastChild.textContent = text;
     }
 
     async function throwTop(fromY = 0) {
@@ -1331,7 +1825,8 @@
 
       e.busy = true;
       if (navigator.vibrate) navigator.vibrate(12);
-      chip(card, 'Sending…');
+      const going = 'Sending to ' + (target.name || 'your screen');
+      chip(card, going);
       card.style.transform = `translateY(${Math.min(-46, fromY)}px) scale(.965)`;
 
       const t0 = performance.now();
@@ -1340,9 +1835,9 @@
       for (let go = 1; go <= 2 && !e.err; go++) {
         if (!connected) chip(card, 'Reconnecting…');
         if (!(await link())) { res = 'away'; break; }
-        chip(card, 'Sending…');
+        chip(card, going);
         res = await sendEntry(e, (p) => {
-          if (performance.now() - t0 > 700) chip(card, `Sending… ${Math.round(p * 100)}%`);
+          if (performance.now() - t0 > 700) chip(card, going, p);
         });
         log('sent', e.file.name, '→', res, go > 1 ? '(second go)' : '');
         if (res === 'ok' || res === 'read') break;
@@ -1561,6 +2056,24 @@
       const c = cleanCode(input.value);
       if (!CODE_RE.test(c)) { $('joinError').hidden = false; input.focus(); return; }
       location.href = baseUrl() + '?r=' + c;
+    });
+
+    // Where the phone can read a code itself, that comes first and typing second.
+    scanReady.then((ok) => {
+      log('can scan:', ok);
+      if (!ok) return;
+      $('scanOpen').hidden = false;
+      $('joinOr').hidden = false;
+      $('joinGo').className = 'btn tinted large';
+      $('joinCopy').textContent = 'Open this site on your computer, then scan the code it shows.';
+      let busy = false;
+      $('scanOpen').addEventListener('click', async () => {
+        if (busy) return;
+        busy = true;
+        const c = await scanForCode();
+        busy = false;
+        if (c) location.replace(baseUrl() + '?r=' + c);
+      });
     });
   }
 

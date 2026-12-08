@@ -1,7 +1,7 @@
 /* Keeps a copy of the site on the device so it opens like an app, even
    before the network answers. Files themselves never pass through here.
    Bump V with every release, alongside BUILD in app.js. */
-const V = 7;
+const V = 8;
 const CACHE = 'throw-' + V;
 const SHELL = [
   './',

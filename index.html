@@ -15,7 +15,7 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
 
@@ -86,7 +86,7 @@
     <div>
       <b>Can’t Find Your Screen</b>
       <p>Open <span id="helpHost"></span> on your computer and this page connects on its own. If it doesn’t, scan the code there again.</p>
-      <a class="link" href="?join">Enter a Code Instead</a>
+      <a class="link" href="?join">Scan or Enter a Code</a>
     </div>
   </div>
 
@@ -136,11 +136,16 @@
       <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="13" height="13" rx="3.5"/><rect x="29" y="6" width="13" height="13" rx="3.5"/><rect x="6" y="29" width="13" height="13" rx="3.5"/><path d="M29 29h5v5M42 29v0M29 42v0M42 36v6h-6"/></svg>
     </div>
     <h1>Find Your Screen</h1>
-    <p>Open this site on your computer and scan the code it shows with your camera. Or type that code here.</p>
+    <p id="joinCopy">Open this site on your computer and scan the code it shows with your camera. Or type that code here.</p>
+    <button class="btn filled large" id="scanOpen" type="button" hidden>
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.5V7a3 3 0 0 1 3-3h1.5M15.5 4H17a3 3 0 0 1 3 3v1.5M20 15.5V17a3 3 0 0 1-3 3h-1.5M8.5 20H7a3 3 0 0 1-3-3v-1.5M8 12h8"/></svg>
+      Scan QR Code
+    </button>
+    <p class="j-or" id="joinOr" hidden>or enter the code</p>
     <form id="joinForm" novalidate>
       <input id="joinCode" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="9" placeholder="XXXX-XXXX" aria-label="Screen code">
       <p class="j-error" id="joinError" hidden>That code doesn’t look right. It’s eight letters and numbers.</p>
-      <button class="btn filled large" type="submit">Connect</button>
+      <button class="btn filled large" id="joinGo" type="submit">Connect</button>
     </form>
     <button class="btn plain js-install" type="button" hidden>
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><path d="M12 8v8M8 12h8"/></svg>
@@ -150,10 +155,21 @@
   </section>
 </main>
 
+<!-- ─────────── The camera, while it looks for a screen's code ─────────── -->
+<div class="scan" id="scan" hidden>
+  <video id="scanVideo" playsinline muted></video>
+  <div class="scan-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <button class="btn scan-close" id="scanClose" type="button">Cancel</button>
+  <div class="scan-note">
+    <b>Scan the Code</b>
+    <span id="scanNote">Point your camera at the code on your computer.</span>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
