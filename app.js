@@ -14,6 +14,7 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } },
   };
 
+  const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
   const PREFIX = 'thrw-';
   const ALPHA = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'; // no look-alikes (0/O, 1/I/L, U/V)
   const CODE_RE = /^[A-HJKMNP-TV-Z2-9]{8}$/;
@@ -536,6 +537,9 @@
     const deck = $('deck');
     $('vThrow').hidden = false;
     $('helpHost').textContent = siteName();
+    // On a computer this page is easy to land on by mistake (it's the phone's
+    // side of things), so offer the way back to the QR code.
+    $('toScreen').hidden = handheld;
 
     const me = deviceInfo();
     let did = cleanCode(store.get('throw.did'));
@@ -989,7 +993,6 @@
   const scanned = cleanCode(q.get('r'));
   const remembered = cleanCode(store.get('throw.room'));
   const lastRoom = CODE_RE.test(remembered) ? remembered : '';
-  const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
 
   if (CODE_RE.test(scanned)) {
     store.set('throw.room', scanned);

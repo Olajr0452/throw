@@ -8,7 +8,7 @@
 <title>Throw</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23141414'/%3E%3Cpath d='M18 36l14-14 14 14' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 
@@ -74,6 +74,7 @@
     <p id="tCopy">Pick one or more. They go straight to the laptop and are never uploaded.</p>
     <button class="pill primary" id="pickPhotos" type="button">Choose photos</button>
     <button class="textbtn" id="pickFiles" type="button">or any other file</button>
+    <a class="textbtn t-switch" id="toScreen" href="?screen" hidden>Looking for the QR code? Show it on this device</a>
   </section>
 
   <section class="t-deck" id="tDeck" hidden>
@@ -105,12 +106,12 @@
       <p class="j-error" id="joinError" hidden>That code doesn’t look right. It’s eight letters and numbers.</p>
       <button class="pill primary" type="submit">Connect</button>
     </form>
-    <a class="textbtn" href="?screen">Use this device as the screen</a>
+    <a class="textbtn" href="?screen">Show a QR code on this device instead</a>
   </section>
 </main>
 
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

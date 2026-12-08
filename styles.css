@@ -201,6 +201,7 @@ a { color: inherit; }
 .t-empty p, .j-body > p { margin-top: 12px; max-width: 310px; font-size: 15.5px; line-height: 1.45; font-weight: 450; color: var(--ink2); }
 .t-empty .pill.primary { margin-top: 30px; }
 .t-empty .textbtn { margin-top: 10px; padding: 10px 14px; font-size: 14.5px; }
+.t-empty .t-switch { position: absolute; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom)); margin: 0; font-size: 14px; color: var(--ink2); text-decoration: underline; text-underline-offset: 3px; }
 
 .t-deck { flex: 1; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; min-height: 0; }
 .deck { display: grid; place-items: center; min-height: 0; padding: 8px 22px 18px; }
