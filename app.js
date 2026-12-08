@@ -15,7 +15,7 @@
   };
 
   const handheld = matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) < 820;
-  const BUILD = 5;
+  const BUILD = 6;
 
   // ── a running log, opened by tapping the name (or the status line) five times ──
   const born = performance.now();
@@ -215,6 +215,7 @@
     let lastKind = 'phone';
     const conns = new Map(); // connection → { name, kind, did, inc }
     const items = [];
+    const put = []; // saved and cleared off the screen, but still held for a while
     const have = new Set(); // what has already arrived, by sender and id
 
     function renderPair() {
@@ -247,6 +248,7 @@
       const btn = $('showCode');
       btn.hidden = natural === 'pair';
       btn.textContent = showPair ? 'Hide QR code' : 'Show QR code';
+      $('showSaved').hidden = !put.length;
     }
 
     // The ring of marching lights is drawn to the frame's real pixel size so
@@ -619,11 +621,12 @@
     // On a phone the share sheet is the way into Photos and Files; everywhere
     // else a plain download does it.
     const handheldScreen = matchMedia('(pointer: coarse)').matches;
+    // Resolves to 'shared', 'cancelled', or 'no' when this device has no share sheet for files.
     async function share(list) {
-      if (!handheldScreen || !navigator.canShare) return false;
+      if (!handheldScreen || !navigator.canShare) return 'no';
       const files = list.map((it) => new File([it.blob], it.name || 'file', { type: it.blob.type }));
-      if (!navigator.canShare({ files })) return false;
-      try { await navigator.share({ files }); return true; } catch (err) { return err && err.name === 'AbortError'; }
+      if (!navigator.canShare({ files })) return 'no';
+      try { await navigator.share({ files }); return 'shared'; } catch (err) { return err && err.name === 'AbortError' ? 'cancelled' : 'no'; }
     }
 
     function save(item) {
@@ -635,14 +638,67 @@
       a.click();
       a.remove();
     }
+
+    // Once something is saved it leaves the screen, so the page is back where
+    // it started and clear for the next throw. A page cannot tell whether the
+    // browser really kept a download, so what was cleared is held for a few
+    // minutes and can be brought back.
+    let putTimer = 0;
+    function putAway(list) {
+      let at = -1;
+      for (const item of list) {
+        const i = items.indexOf(item);
+        if (i < 0) continue;
+        if (item === current) at = i;
+        items.splice(i, 1);
+        item.thumbEl.remove();
+        put.push(item);
+      }
+      if (at >= 0) {
+        current = null;
+        if (items.length) select(items[Math.min(at, items.length - 1)]); else renderMain();
+      }
+      updateCount();
+      update();
+      clearTimeout(putTimer);
+      putTimer = setTimeout(forget, 5 * 60000);
+    }
+    function forget() {
+      for (const it of put.splice(0)) {
+        URL.revokeObjectURL(it.url);
+        if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
+        it.blob = null;
+      }
+      update();
+    }
+    function bringBack() {
+      clearTimeout(putTimer);
+      const back = put.splice(0);
+      if (!back.length) return;
+      for (const item of back) { items.push(item); strip.append(item.thumbEl); }
+      showPair = false;
+      select(back[0]);
+      updateCount();
+      update();
+    }
+
     $('saveOne').addEventListener('click', async () => {
-      if (current && current.done && !(await share([current]))) save(current);
+      const item = current;
+      if (!item || !item.done) return;
+      const how = await share([item]);
+      if (how === 'cancelled') return;
+      if (how === 'no') save(item);
+      putAway([item]);
     });
     $('saveAll').addEventListener('click', async () => {
       const ready = items.filter((i) => i.done);
-      if (!ready.length || (await share(ready))) return;
-      for (const it of ready) { save(it); await sleep(300); }
+      if (!ready.length) return;
+      const how = await share(ready);
+      if (how === 'cancelled') return;
+      if (how === 'no') for (const it of ready) { save(it); await sleep(300); }
+      putAway(ready);
     });
+    $('showSaved').addEventListener('click', bringBack);
 
     $('showCode').addEventListener('click', () => { showPair = !showPair; update(); });
     addEventListener('keydown', (ev) => {
