@@ -135,7 +135,7 @@
       }
       const btn = $('showCode');
       btn.hidden = natural === 'pair';
-      btn.textContent = showPair ? 'Hide code' : 'Pair another device';
+      btn.textContent = showPair ? 'Hide QR code' : 'Show QR code';
     }
 
     // The ring of marching lights is drawn to the frame's real pixel size so
