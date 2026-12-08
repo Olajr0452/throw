@@ -15,7 +15,7 @@
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css?v=8">
+<link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
 
@@ -50,6 +50,15 @@
           <p>Choose something on your phone, then swipe up or flick it this way.</p>
         </section>
 
+        <section class="pane elsewhere">
+          <div class="ready-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="12" width="40" height="31" rx="6"/><path d="M5 21h40"/><path d="M19 52h34a6 6 0 0 0 6-6V27"/></svg>
+          </div>
+          <h1>Open in Another Tab</h1>
+          <p>Throw is showing in another tab or window, and that’s where your phone sends. Close it there, or use this tab instead.</p>
+          <button class="btn filled" id="useHere" type="button">Use This Tab</button>
+        </section>
+
         <section class="pane viewer">
           <div class="backdrop" id="backdrop"></div>
           <div class="vtop">
@@ -78,14 +87,14 @@
 <main class="view thrower" id="vThrow" hidden>
   <header class="t-top">
     <span class="brand">Throw</span>
-    <span class="status wait" id="tStatus"><i class="dot"></i><span id="tStatusText">Connecting…</span></span>
+    <span class="status wait" id="tStatus" role="status"><i class="dot"></i><svg class="pring" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.6"/><circle class="arc" cx="10" cy="10" r="7.6" pathLength="100" transform="rotate(-90 10 10)"/></svg><svg class="ptick" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.2"/><path d="m6.1 10.4 2.6 2.6 5.3-5.6" pathLength="1"/></svg><span id="tStatusText">Connecting…</span></span>
   </header>
 
   <div class="t-help" id="tHelp" hidden>
-    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M10.3 4.2 2.6 17.6A2 2 0 0 0 4.3 20.6h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" fill="currentColor"/><path d="M12 9.2v4.6" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="16.9" r="1.1" fill="#fff"/></svg>
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12.5" rx="2.5"/><path d="M8 20.5h8M12 16.5v4"/></svg>
     <div>
-      <b>Can’t Find Your Screen</b>
-      <p>Open <span id="helpHost"></span> on your computer and this page connects on its own. If it doesn’t, scan the code there again.</p>
+      <b>Waiting for Your Computer</b>
+      <p>Looking for screen <span id="helpCode"></span>. Open <span id="helpHost"></span> on your computer and leave it open, and this connects on its own. If the code there is different, scan it again.</p>
       <a class="link" href="?join">Scan or Enter a Code</a>
     </div>
   </div>
@@ -170,6 +179,6 @@
 
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="app.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
