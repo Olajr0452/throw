@@ -191,6 +191,8 @@
         kind: ['phone', 'tablet', 'computer'].includes(md.kind) ? md.kind : 'phone',
         did: md.did ? String(md.did).slice(0, 16) : null,
         inc: null,
+        seen: performance.now(),
+        pings: false,
       };
       conn.on('open', () => {
         // A phone that reconnects shows up as a fresh connection; drop its old one.
@@ -219,9 +221,11 @@
 
     // ── receiving ──
     function onData(conn, st, d) {
+      st.seen = performance.now();
       if (typeof d === 'string') {
         let m;
         try { m = JSON.parse(d); } catch { return; }
+        if (m.t === 'ping') { st.pings = true; return; }
         if (m.t === 'meta') beginIncoming(st, m);
         else if (m.t === 'end') endIncoming(conn, st, m);
         return;
@@ -511,6 +515,17 @@
     addEventListener('online', update);
     addEventListener('offline', update);
 
+    // A sender pings every few seconds. One that has gone quiet (tab closed,
+    // phone locked) is dropped, so the page never claims a device that left.
+    setInterval(() => {
+      const now = performance.now();
+      for (const [c, st] of conns) {
+        if (st.pings && now - st.seen > 12000) { try { c.close(); } catch { /* already closed */ } }
+      }
+    }, 3000);
+    addEventListener('pagehide', () => { try { if (peer) peer.destroy(); } catch { /* already gone */ } });
+    addEventListener('pageshow', (ev) => { if (ev.persisted) { conns.clear(); update(); open(); } });
+
     renderPair();
     update();
     open();
@@ -620,6 +635,14 @@
     }
 
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !connected) connect(); });
+    setInterval(() => {
+      if (connected && conn && conn.open) { try { conn.send('{"t":"ping"}'); } catch { /* closing */ } }
+    }, 4000);
+    addEventListener('pagehide', () => {
+      try { if (conn) conn.close(); } catch { /* already closed */ }
+      try { if (peer) peer.destroy(); } catch { /* already gone */ }
+    });
+    addEventListener('pageshow', (ev) => { if (ev.persisted && !connected) connect(); });
     addEventListener('online', () => { if (!connected) connect(); });
 
     // ── sending one file ──
